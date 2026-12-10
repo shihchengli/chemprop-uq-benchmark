@@ -1,0 +1,60 @@
+"""Command-line entry point: ``uqbench <command>``."""
+
+import argparse
+import sys
+from pathlib import Path
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="uqbench", description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path.cwd(), help="repository root (default: current directory)")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    fetch = commands.add_parser("fetch", help="retrieve raw data files and verify their checksums")
+    fetch.add_argument("sources", nargs="*", help="source names (default: all)")
+
+    clean = commands.add_parser("clean", help="clean raw datasets into data/processed")
+    clean.add_argument("datasets", nargs="*", help="dataset names (default: all)")
+
+    check = commands.add_parser(
+        "verify-chembl", help="check the ChEMBL extracts kept in the repository against ChEMBL itself"
+    )
+    check.add_argument(
+        "--from-dump",
+        action="store_true",
+        help="use the archived database dump of the pinned release (several GB) instead of the web API",
+    )
+
+    args = parser.parse_args(argv)
+    if args.command == "fetch":
+        from .fetch import fetch_all
+
+        fetch_all(args.root, args.sources)
+    elif args.command == "clean":
+        from .clean import clean_all
+
+        clean_all(args.root, args.datasets)
+    elif args.command == "verify-chembl":
+        sys.exit(verify_chembl(args.root, args.from_dump))
+
+
+def verify_chembl(root: Path, from_dump: bool) -> int:
+    """Check every ChEMBL extract. Return 0 if all match, 1 otherwise."""
+    from .chembl import ReleaseMismatch, matches_chembl
+    from .config import RAW_DIR, load_config, source_path
+
+    status = 0
+    for name, source in load_config(root)["sources"].items():
+        if "chembl" not in source:
+            continue
+        release = source["chembl"]["release"]
+        try:
+            same = matches_chembl(source["chembl"], source_path(root, source), root / RAW_DIR, from_dump)
+        except ReleaseMismatch as mismatch:
+            print(f"{name}: not checked. {mismatch}. Use --from-dump to check against the {release} dump.")
+            status = 1
+            continue
+        route = "database dump" if from_dump else "web API"
+        print(f"{name}: {'matches' if same else 'DIFFERS FROM'} {release} ({route})")
+        status = status if same else 1
+    return status

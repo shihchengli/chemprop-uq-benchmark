@@ -1,0 +1,47 @@
+[project]
+name = "uqbench"
+version = "0.1.0"
+description = "Reproducible benchmark of uncertainty quantification methods in Chemprop"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "numpy",
+    "pandas",
+    "pyyaml",
+    "rdkit",
+]
+
+[project.scripts]
+uqbench = "uqbench.cli:main"
+
+[dependency-groups]
+dev = ["pytest"]
+# Training, calibration and splitting. Install with `uv sync --group train`.
+train = [
+    "chemprop==2.3.1",
+    "torch==2.10.0",
+    "chalcedon",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/uqbench"]
+
+# torch is taken from the CUDA 12.6 index: the default PyPI wheel is built for
+# a newer CUDA than the 535-series NVIDIA driver supports.
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu126" }
+chalcedon = { git = "https://github.com/rowansci/chalcedon", rev = "92da3cc5bd6ffb0d397cb49ea556f168d1d38b7e" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

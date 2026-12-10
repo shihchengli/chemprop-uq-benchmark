@@ -1,0 +1,163 @@
+# Data sources and cleanup rules for the benchmark datasets.
+#
+# `sources` lists every raw file with a pinned URL and a SHA-256 checksum.
+# `datasets` says how each benchmark dataset is built from one source.
+#
+# Not yet included (later stages): the group-additivity enthalpy set, the QM9
+# noise and shift variants, and the Stokes/Broad antibiotic screening sets.
+
+sources:
+  # MoleculeNet, as distributed by DeepChem (the URLs hard-coded in
+  # deepchem/molnet/load_function). The bucket is not versioned, so the
+  # checksum is what pins the content.
+  delaney:
+    url: https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/delaney-processed.csv
+    filename: delaney-processed.csv
+    sha256: 8c06a76f0c6487d29ab0f903e6a7a7139f189ab3c1178f159c8be8964602f189
+  freesolv:
+    url: https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/SAMPL.csv
+    filename: SAMPL.csv
+    sha256: ab5895d914ee87cb563bd7b9611e869527bba45bec6b014d34dc495a0f9dcb72
+  lipo:
+    url: https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/Lipophilicity.csv
+    filename: Lipophilicity.csv
+    sha256: aed41590cb30609d51d8e08ad3ff06495a76e80e211358801f596b10da69bacd
+  qm7:
+    url: https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/qm7.csv
+    filename: qm7.csv
+    sha256: bd5ecd087ab346856f02d8e4fa7a2f5d57bb1f5991730f9e2833f054cf3b7ce5
+  qm9:
+    url: https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/qm9.csv
+    filename: qm9.csv
+    sha256: 3e668f8c34e4bc392a90d417a50a5eed3b64b842a817a633024bdc054c68ccb4
+
+  # Biogen ADME (Fang et al. 2023), authors' repository at a pinned commit.
+  biogen_adme:
+    url: https://raw.githubusercontent.com/molecularinformatics/Computational-ADME/b00df003de117ce9e5b381afd886095c5f2af2d5/ADME_public_set_3521.csv
+    filename: ADME_public_set_3521.csv
+    sha256: 2cfabc2667740c224487876c33b23124159ef43294e0f9e4d926cb6276c95a3b
+
+  # Enamine 50k docking scores (Graff et al. 2021), authors' repository at a
+  # pinned commit.
+  enamine:
+    url: https://raw.githubusercontent.com/coleygroup/molpal/a403233919b7216ab0b41a625bdf28cd8661086e/data/Enamine50k_scores.csv.gz
+    filename: Enamine50k_scores.csv.gz
+    sha256: e61674d6ea7b06b04bed88a5a2630654eadce6aec03b4a70caac0b6488bea4af
+
+  # Therapeutics Data Commons, original files on Harvard Dataverse
+  # (doi:10.7910/DVN/21LKWG), addressed by Dataverse file id.
+  tdc_ppbr_az:
+    url: https://dataverse.harvard.edu/api/access/datafile/6413140?format=original
+    filename: ppbr_az.csv
+    sha256: 852b544489b3237f73a1502df05b4a6cfb6d8f4dbaf80c5dda64f6c824fe8eb3
+  tdc_ld50_zhu:
+    url: https://dataverse.harvard.edu/api/access/datafile/4267146?format=original
+    filename: ld50_zhu.csv
+    sha256: c7a1bc636d7221288131880e79cd4fcd79c064733a48479c28b69c4506b65853
+
+  # AstraZeneca rat hepatocyte intrinsic clearance, ChEMBL assay CHEMBL3301371.
+  # An extract of ChEMBL 37 kept in this repository (license: CC BY-SA 3.0, see
+  # data/external/README.md), so no run depends on ChEMBL being reachable.
+  # `uqbench verify-chembl` re-derives it from ChEMBL and compares: through
+  # the web API while it serves the pinned release, or from the archived
+  # SQLite dump of that release (5.8 GB; `dump_sha256` is the value ChEMBL
+  # publishes in the release's checksums.txt).
+  chembl_clearance_rat:
+    path: data/external/chembl_CHEMBL3301371_rat_hepatocyte_clearance.csv
+    sha256: 0a6a45802ae612d50cd93e26e15161d78c250927a0a6a849c8fd5beb35adcca2
+    chembl:
+      assay: CHEMBL3301371
+      release: ChEMBL_37
+      dump_url: https://ftp.ebi.ac.uk/pub/databases/chembl/ChEMBLdb/releases/chembl_37/chembl_37_sqlite.tar.gz
+      dump_sha256: 33c203740555f96067710cdfc1c3c55d890660e5908ec5cbf5817492c290d281
+
+# Each dataset: `source`, the SMILES column, and `targets` mapping the output
+# column name to the column name in the raw file. Optional `filters` keep only
+# the rows where a column equals a value (`equals`) or is empty (`is_null`).
+# Repeated molecules are always merged by the median of each target.
+# Optional `extra_columns` (same mapping form as `targets`) are carried along
+# unchanged; if merged molecules disagree, their values are joined with ";".
+datasets:
+  delaney:
+    source: delaney
+    smiles: smiles
+    targets: {logSolubility: measured log solubility in mols per litre}
+  freesolv:
+    source: freesolv
+    smiles: smiles
+    targets: {freesolv: expt}
+  lipo:
+    source: lipo
+    smiles: smiles
+    targets: {lipo: exp}
+  qm7:
+    source: qm7
+    smiles: smiles
+    targets: {u0_atom: u0_atom}
+  qm9:
+    source: qm9
+    smiles: smiles
+    targets:
+      mu: mu
+      alpha: alpha
+      homo: homo
+      lumo: lumo
+      gap: gap
+      r2: r2
+      zpve: zpve
+      cv: cv
+      u0: u0
+      u298: u298
+      h298: h298
+      g298: g298
+  enamine:
+    source: enamine
+    smiles: smiles
+    targets: {score: score}
+
+  # PPBR: the TDC file mixes five species. Keep the human assay only.
+  ppbr:
+    source: tdc_ppbr_az
+    smiles: Drug
+    targets: {ppbr: Y}
+    filters:
+      - {column: Species, equals: Homo sapiens}
+  ld50:
+    source: tdc_ld50_zhu
+    smiles: X
+    targets: {ld50: Y}
+
+  # Clearance: rat hepatocytes only, and only real measurements. Rows that
+  # ChEMBL records as "<3" or ">150" (assay limits) are removed.
+  clearance:
+    source: chembl_clearance_rat
+    smiles: canonical_smiles
+    targets: {clearance: standard_value}
+    extra_columns: {chembl_id: molecule_chembl_id}  # ChEMBL asks that its ids be preserved
+    filters:
+      - {column: standard_relation, is_null: true}
+
+  hlm:
+    source: biogen_adme
+    smiles: SMILES
+    targets: {log_hlm_clint: LOG HLM_CLint (mL/min/kg)}
+  rlm:
+    source: biogen_adme
+    smiles: SMILES
+    targets: {log_rlm_clint: LOG RLM_CLint (mL/min/kg)}
+  mdr1_mdck_er:
+    source: biogen_adme
+    smiles: SMILES
+    targets: {log_mdr1_mdck_er: LOG MDR1-MDCK ER (B-A/A-B)}
+  solubility:
+    source: biogen_adme
+    smiles: SMILES
+    targets: {log_solubility: LOG SOLUBILITY PH 6.8 (ug/mL)}
+  hppb:
+    source: biogen_adme
+    smiles: SMILES
+    targets: {log_hppb_unbound: LOG PLASMA PROTEIN BINDING (HUMAN) (% unbound)}
+  rppb:
+    source: biogen_adme
+    smiles: SMILES
+    targets: {log_rppb_unbound: LOG PLASMA PROTEIN BINDING (RAT) (% unbound)}

@@ -1,0 +1,8 @@
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# Downloaded and generated data. Sources are pinned in config/datasets.yaml.
+data/raw/
+data/processed/
