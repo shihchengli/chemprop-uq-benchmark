@@ -1,0 +1,12 @@
+# Calibration and evaluation on the held-back molecules (`uqbench metrics`).
+
+# Random divisions of the held-back molecules into calibration and test halves,
+# per repeat, in the exchangeable protocol.
+redraws: 20
+
+# The quantile model whose interval stands for one standard deviation on each
+# side (68.27%), in the measures that take a standard deviation per molecule.
+sigma_alpha: 0.3173
+
+# Number of groups of molecules in the expected normalized calibration error.
+ence_bins: 50

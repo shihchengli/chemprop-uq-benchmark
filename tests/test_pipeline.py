@@ -139,3 +139,26 @@ def test_finished_jobs_are_done_until_their_plan_changes(root, monkeypatch):
     assert train.job_state(root, changed) == "stale"
     monkeypatch.setattr(train, "run_job", lambda *args: pytest.fail("nothing may be trained while jobs are stale"))
     assert not train.train_all(root)
+
+
+def test_held_back_molecules_are_the_ones_predicted(root):
+    from uqbench import predict, train
+
+    clean_all(root)
+    split_all(root)
+    (root / "config" / "training.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "repeats": 1,
+                "epochs": 3,
+                "methods": {"mve": {"task": "regression-mve"}},
+                "prediction": {"dropout_samples": 10},
+            }
+        )
+    )
+    train.write_fold(root, "example", 0)
+    frame = predict.held_back_frame(root, "example", 0)
+    fold = pd.read_csv(root / "runs" / "example" / "repeat_0" / "fold.csv")
+    assert set(frame["subset"]) <= {0, 1} and not set(frame["id"]) & set(fold["id"])
+    assert len(frame) + len(fold) == 5
+    assert predict.fold_state(root, "example", 0) == "untrained"  # no models yet

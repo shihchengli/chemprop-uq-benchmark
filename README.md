@@ -198,6 +198,66 @@ every model with its task, alpha, extra input columns and checksum. Training on
 a GPU is not reproducible bit for bit, so these files, and not a rerun, are the
 reference for the later stages.
 
+## Stage 4: prediction
+
+```bash
+uv run uqbench predict --dry-run                # list the repeats to predict
+uv run uqbench predict --gpus 0,1,2,3,4,5,6     # everything; resumes where it stopped
+```
+
+For every dataset and repeat, the held-back molecules are given to the 11
+trained models, and the raw outputs are written to
+`predictions/<dataset>/repeat_<r>.csv` (not under version control): the
+prediction of each ensemble member, the mean and variance of 10 predictions
+with dropout active, the mean and variance of the mean-variance model, the four
+outputs of the evidential model, and the two quantiles of each quantile model.
+Nothing is calibrated at this stage. The columns are described at the top of
+[`src/uqbench/predict.py`](src/uqbench/predict.py).
+
+The data reach the models through Chemprop's own functions, as in
+`chemprop predict`. Each model file is compared with the checksum recorded
+after training before it is used. A repeat is predicted again only if its
+models, its molecules or the settings changed.
+[`data/reports/prediction_manifest.csv`](data/reports/prediction_manifest.csv)
+lists the prediction files with their checksums.
+
+## Stage 5: calibration and metrics
+
+```bash
+uv run uqbench metrics             # all predicted datasets; no GPU needed
+uv run uqbench metrics delaney
+```
+
+The held-back molecules of each repeat are divided into a calibration set and
+a test set in two ways (see [`config/analysis.yaml`](config/analysis.yaml)):
+
+- **exchangeable**: the two held-back subsets are pooled and divided at random
+  into halves, 20 times. Whole molecules are moved, so a molecule measured in
+  several species is never on both sides.
+- **shift**: one held-back subset calibrates and the other tests, and then the
+  reverse.
+
+The ensemble, dropout, mean-variance and evidential methods are evaluated as
+given by the model (`raw`), with all variances multiplied by one factor fitted
+on the calibration set (`scaled`), and with conformal intervals built from
+|error| / standard deviation (`conformal`). The evidential uncertainty is the
+total variance. The quantile models are evaluated as given (`raw`) and after
+conformal quantile regression (`conformal`).
+
+Two tables are written to `results/` (not under version control), one row per
+dataset, target, repeat, protocol, draw, method and calibration:
+`metrics_sigma.csv`, with the measures that take a standard deviation per
+molecule (RMSE, Spearman correlation between error and uncertainty, negative
+log-likelihood, miscalibration area, ENCE, sharpness, confidence-curve area),
+and `metrics_interval.csv`, with coverage, mean and median width and interval
+score at each level (68.27%, 90%, 95%).
+[`data/reports/metrics_sigma_summary.csv`](data/reports/metrics_sigma_summary.csv)
+and
+[`data/reports/metrics_interval_summary.csv`](data/reports/metrics_interval_summary.csv)
+average them over the draws of each repeat and give the mean and standard
+deviation over the 5 repeats. The exact definitions are at the top of
+[`src/uqbench/metrics.py`](src/uqbench/metrics.py).
+
 ## Dataset table of the manuscript
 
 ```bash

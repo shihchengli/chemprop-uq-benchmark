@@ -36,6 +36,17 @@ def main(argv: list[str] | None = None) -> None:
     train.add_argument("--per-gpu", type=int, default=1, help="jobs run at once on each GPU (default: 1)")
     train.add_argument("--dry-run", action="store_true", help="list the jobs that would run and stop")
 
+    predict = commands.add_parser("predict", help="predict the held-back molecules with the trained models")
+    predict.add_argument("datasets", nargs="*", help="dataset names (default: all partitioned datasets)")
+    predict.add_argument("--repeats", type=int, nargs="+", help="repeats to predict (default: all)")
+    predict.add_argument("--gpus", default="0", help="comma-separated GPU numbers (default: 0)")
+    predict.add_argument("--per-gpu", type=int, default=1, help="repeats predicted at once on each GPU (default: 1)")
+    predict.add_argument("--dry-run", action="store_true", help="list the repeats that would be predicted and stop")
+
+    metrics = commands.add_parser("metrics", help="calibrate and evaluate the uncertainties on the held-back molecules")
+    metrics.add_argument("datasets", nargs="*", help="dataset names (default: all partitioned datasets)")
+    metrics.add_argument("--workers", type=int, default=8, help="processes to use (default: 8)")
+
     table = commands.add_parser("table", help="update the dataset table of the manuscript from the cleaned data")
     table.add_argument("manuscript", type=Path, help="LaTeX file that contains the table")
     table.add_argument("--write", action="store_true", help="modify the file (default: only show the changes)")
@@ -67,6 +78,15 @@ def main(argv: list[str] | None = None) -> None:
 
         done = train_all(args.root, args.datasets, args.repeats, args.gpus.split(","), args.per_gpu, args.dry_run)
         sys.exit(0 if done else 1)
+    elif args.command == "predict":
+        from .predict import predict_all
+
+        done = predict_all(args.root, args.datasets, args.repeats, args.gpus.split(","), args.per_gpu, args.dry_run)
+        sys.exit(0 if done else 1)
+    elif args.command == "metrics":
+        from .metrics import metrics_all
+
+        sys.exit(0 if metrics_all(args.root, args.datasets, args.workers) else 1)
     elif args.command == "table":
         from .table import update_manuscript
 

@@ -1,0 +1,125 @@
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from uqbench.metrics import (
+    conformal_quantile,
+    draws,
+    evaluate_draw,
+    interval_metrics,
+    normal_quantile,
+    sigma_metrics,
+    summarize,
+)
+
+
+def test_normal_quantile():
+    assert normal_quantile(0.6827) == pytest.approx(1.0, abs=1e-4)
+    assert normal_quantile(0.95) == pytest.approx(1.95996, abs=1e-5)
+
+
+def test_conformal_quantile_is_the_finite_sample_one():
+    scores = np.arange(1.0, 10.0)  # 9 scores
+    assert conformal_quantile(scores, 0.5) == 5.0  # ceil(10 * 0.5) = 5th smallest
+    assert conformal_quantile(scores, 0.1) == 9.0  # ceil(10 * 0.9) = 9th smallest
+    assert conformal_quantile(scores, 0.05) == math.inf  # needs the 10th of 9
+    assert conformal_quantile(np.array([1.0, np.nan, 2.0]), 0.5) == 2.0  # not a number counts as infinite
+
+
+def test_interval_metrics():
+    y = np.array([0.0, 1.0, 5.0, -2.0])
+    result = interval_metrics(y, np.array([-1.0, 0.0, 0.0, 0.0]), np.array([1.0, 2.0, 2.0, 2.0]), alpha=0.1)
+    assert result["coverage"] == 0.5
+    assert result["mean_width"] == 2.0 and result["median_width"] == 2.0
+    assert result["interval_score"] == pytest.approx(2.0 + 20 * (3.0 + 2.0) / 4)
+
+
+def test_sigma_metrics_of_a_calibrated_normal_model():
+    generator = np.random.default_rng(0)
+    sigma = generator.uniform(0.5, 2.0, 20000)
+    y = generator.normal(0.0, sigma)
+    result = sigma_metrics(y, np.zeros_like(y), sigma, ence_bins=50)
+    assert result["miscalibration_area"] < 0.01 and result["ence"] < 0.1
+    assert result["nll"] == pytest.approx(np.mean(np.log(2 * np.pi * sigma**2) / 2 + y**2 / (2 * sigma**2)))
+    assert result["spearman"] > 0.2 and result["confidence_curve_area"] > 0
+    overconfident = sigma_metrics(y, np.zeros_like(y), sigma / 3, ence_bins=50)
+    assert overconfident["miscalibration_area"] > 0.2
+    assert overconfident["rmse"] == result["rmse"]
+
+
+def test_confidence_curve_of_a_perfect_ranking_has_no_area():
+    error = np.linspace(0.0, 1.0, 101)
+    assert sigma_metrics(error, np.zeros(101), error + 1e-9, ence_bins=10)["confidence_curve_area"] == pytest.approx(0)
+
+
+def predictions(n=4000, seed=1):
+    """Make model outputs for normal data whose models are all three times too confident."""
+    generator = np.random.default_rng(seed)
+    sigma = generator.uniform(0.5, 2.0, n)
+    table = pd.DataFrame(
+        {
+            "id": [f"m{index // 2}" for index in range(n)],  # every molecule has two rows
+            "subset": np.repeat([0, 1], n // 2),
+            "y": generator.normal(0.0, sigma),
+        }
+    )
+    for index in range(5):
+        table[f"ensemble_{index}"] = generator.normal(0.0, sigma / 3)
+    for method in ("dropout", "mve"):
+        table[f"{method}_mean"] = 0.0
+        table[f"{method}_var"] = (sigma / 3) ** 2
+    table["evidential_mean"], table["evidential_v"] = 0.0, 1.0
+    table["evidential_alpha"], table["evidential_beta"] = 2.0, (sigma / 3) ** 2 / 2  # total variance (sigma / 3)**2
+    for alpha in (0.3173, 0.1):
+        table[f"quantile_{alpha}_lower"] = -normal_quantile(1 - alpha) * sigma / 3
+        table[f"quantile_{alpha}_upper"] = normal_quantile(1 - alpha) * sigma / 3
+    return table
+
+
+def test_draws_move_whole_molecules_and_are_reproducible():
+    table = predictions(400)
+    exchangeable = list(draws(table, "exchangeable", 3, "example/repeat_0"))
+    assert [draw for draw, _, _ in exchangeable] == [0, 1, 2]
+    for _, calibration, test in exchangeable:
+        assert not set(table["id"][calibration]) & set(table["id"][test])
+        assert calibration.sum() == test.sum() == 200
+    assert not np.array_equal(exchangeable[0][1], exchangeable[1][1])
+    again = list(draws(table, "exchangeable", 3, "example/repeat_0"))
+    assert all(np.array_equal(first[1], second[1]) for first, second in zip(exchangeable, again))
+    shift = list(draws(table, "shift", 3, "example/repeat_0"))
+    assert len(shift) == 2
+    assert set(table["subset"][shift[0][1]]) == {0} and set(table["subset"][shift[0][2]]) == {1}
+    assert np.array_equal(shift[1][1], shift[0][2])
+
+
+def test_calibration_repairs_overconfident_models():
+    table = predictions()
+    _, calibration, test = next(draws(table, "exchangeable", 1, "example/repeat_0"))
+    sigma_rows, interval_rows = evaluate_draw(table, calibration, test, [0.3173, 0.1], 0.3173, 50)
+    sigma = pd.DataFrame(sigma_rows).set_index(["method", "calibration"])
+    interval = pd.DataFrame(interval_rows).set_index(["method", "calibration", "alpha"])
+    assert len(sigma) == 4 * 3 + 2 and len(interval) == 2 * len(sigma)
+    for method in ("dropout", "mve", "evidential", "quantile"):
+        assert interval.loc[(method, "raw", 0.1), "coverage"] < 0.5  # three times too narrow
+        assert interval.loc[(method, "conformal", 0.1), "coverage"] == pytest.approx(0.9, abs=0.03)
+        assert interval.loc[(method, "conformal", 0.3173), "coverage"] == pytest.approx(0.6827, abs=0.04)
+        assert sigma.loc[(method, "raw"), "miscalibration_area"] > 0.2
+        assert sigma.loc[(method, "conformal"), "miscalibration_area"] < 0.03
+    for method in ("dropout", "mve", "evidential"):
+        assert interval.loc[(method, "scaled", 0.1), "coverage"] == pytest.approx(0.9, abs=0.03)
+        assert sigma.loc[(method, "scaled"), "sharpness"] == pytest.approx(3 * sigma.loc[(method, "raw"), "sharpness"], rel=0.1)
+    assert sigma.loc[("mve", "raw"), "rmse"] == sigma.loc[("mve", "scaled"), "rmse"]  # the predictions are not changed
+
+
+def test_summary_averages_draws_before_repeats():
+    table = pd.DataFrame(
+        {
+            "dataset": "a", "target": "t", "repeat": [0, 0, 1], "protocol": "shift", "draw": [0, 1, 0],
+            "method": "mve", "calibration": "raw", "n_test": 5, "rmse": [1.0, 3.0, 4.0],
+        }
+    )  # fmt: skip
+    keys = ["dataset", "target", "repeat", "protocol", "draw", "method", "calibration"]
+    (row,) = summarize(table, keys).itertuples()
+    assert row.repeats == 2 and row.rmse_mean == 3.0 and row.rmse_std == 1.0

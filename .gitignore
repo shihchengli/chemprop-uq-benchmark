@@ -7,3 +7,5 @@ __pycache__/
 data/raw/
 data/processed/
 runs/
+predictions/
+results/

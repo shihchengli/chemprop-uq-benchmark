@@ -1,0 +1,295 @@
+"""Calibrate on part of the held-back molecules and measure the uncertainties on the rest.
+
+This stage needs no GPU. It reads the raw model outputs written by
+:mod:`uqbench.predict` and, for every dataset, target and repeat, divides the
+held-back molecules into a calibration set and a test set in two ways:
+
+``exchangeable``
+    The two held-back subsets are pooled and divided at random into halves,
+    several times (``redraws`` in ``config/analysis.yaml``). Whole molecules are
+    moved, so a molecule measured in several species is never on both sides.
+    Calibration and test molecules then come from the same distribution, which
+    is the condition of the conformal coverage guarantee.
+``shift``
+    One held-back subset is the calibration set and the other is the test set,
+    and then the reverse. The subsets hold different clusters of molecules, so
+    the test molecules differ from the calibration ones and the guarantee does
+    not apply.
+
+Uncertainty methods and their calibration:
+
+``ensemble``, ``dropout``, ``mve``, ``evidential``
+    A mean and a variance per molecule (for the ensemble, the variance of its
+    members; for the evidential model, the total variance).
+
+    * ``raw``: as given by the model. Intervals are the mean plus or minus the
+      normal quantile times the standard deviation.
+    * ``scaled``: all variances are multiplied by one factor, the mean of
+      squared error over variance on the calibration set (the factor that
+      minimizes the negative log-likelihood). Intervals as above.
+    * ``conformal``: for each level alpha, the interval is the mean plus or
+      minus q times the standard deviation, where q is the conformal quantile
+      of ``|error| / standard deviation`` on the calibration set.
+``quantile``
+    * ``raw``: the interval between the two quantiles given by the model
+      trained at that alpha.
+    * ``conformal``: conformal quantile regression. Both ends are moved outward
+      by the conformal quantile of ``max(lower - y, y - upper)`` on the
+      calibration set (inward if it is negative).
+
+Two tables are written, with one row per dataset, target, repeat, protocol,
+draw, method and calibration (and, in the second, alpha):
+
+``results/metrics_sigma.csv``
+    Measures that take a standard deviation per molecule, as in the original
+    study: errors of the point prediction, Spearman correlation between
+    absolute error and uncertainty, negative log-likelihood, miscalibration
+    area, expected normalized calibration error, sharpness, dispersion, and
+    the area between the confidence curve and its oracle. For the quantile
+    method the point prediction is the midpoint of the interval of the model
+    trained at ``sigma_alpha`` (one standard deviation on each side), and the
+    standard deviation is half its width.
+``results/metrics_interval.csv``
+    Measures of the intervals themselves at each alpha: the fraction of test
+    values inside, the mean and median width, and the interval score.
+
+``data/reports/metrics_sigma_summary.csv`` and
+``data/reports/metrics_interval_summary.csv`` average these over the draws of
+each repeat and give the mean and standard deviation over the repeats.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import yaml
+
+from .predict import PREDICTIONS_DIR, fold_state
+from .train import list_jobs, load_training
+
+ANALYSIS_CONFIG = Path("config/analysis.yaml")
+RESULTS_DIR = Path("results")
+REPORTS_DIR = Path("data/reports")
+VARIANCE_METHODS = ("ensemble", "dropout", "mve", "evidential")
+KEYS = ["dataset", "target", "repeat", "protocol", "draw", "method", "calibration"]
+
+
+def load_analysis(root: Path) -> dict:
+    """Read ``config/analysis.yaml`` under the repository root."""
+    with open(root / ANALYSIS_CONFIG) as file:
+        return yaml.safe_load(file)
+
+
+def normal_quantile(coverage: float) -> float:
+    """Return z such that a normal variable is within z standard deviations with this probability."""
+    from scipy.special import erfinv
+
+    return float(erfinv(coverage) * math.sqrt(2))
+
+
+def conformal_quantile(scores: np.ndarray, alpha: float) -> float:
+    """Return the split-conformal quantile: the ceil((n + 1)(1 - alpha))-th smallest score.
+
+    It is infinite when the calibration set is too small for the level, and a
+    score that is not a number counts as infinitely large.
+    """
+    scores = np.sort(np.where(np.isnan(scores), np.inf, scores))
+    rank = math.ceil((len(scores) + 1) * (1 - alpha))
+    return math.inf if rank > len(scores) else float(scores[rank - 1])
+
+
+def mean_and_variance(table: pd.DataFrame, method: str) -> tuple[np.ndarray, np.ndarray]:
+    """Return the mean and variance that a method gives for every row."""
+    if method == "ensemble":
+        members = table[[name for name in table if name.startswith("ensemble_")]].to_numpy()
+        return members.mean(axis=1), members.var(axis=1)
+    if method == "evidential":
+        aleatoric = table["evidential_beta"] / (table["evidential_alpha"] - 1)
+        total = aleatoric * (1 + 1 / table["evidential_v"])
+        return table["evidential_mean"].to_numpy(), total.to_numpy()
+    return table[f"{method}_mean"].to_numpy(), table[f"{method}_var"].to_numpy()
+
+
+def draws(table: pd.DataFrame, protocol: str, redraws: int, name: str):
+    """Yield (draw, calibration rows, test rows) as boolean arrays over the rows of a repeat."""
+    if protocol == "shift":
+        subsets = sorted(table["subset"].unique())
+        if len(subsets) != 2:
+            raise ValueError(f"{name}: expected two held-back subsets, found {subsets}")
+        for draw, subset in enumerate(subsets):
+            calibration = (table["subset"] == subset).to_numpy()
+            yield draw, calibration, ~calibration
+        return
+    molecules = np.sort(table["id"].unique())
+    for draw in range(redraws):
+        seed = int(hashlib.sha256(f"{name}/draw_{draw}".encode()).hexdigest(), 16) % 2**63
+        shuffled = np.random.default_rng(seed).permutation(molecules)
+        calibration = table["id"].isin(shuffled[: len(shuffled) // 2]).to_numpy()
+        yield draw, calibration, ~calibration
+
+
+def sigma_metrics(y: np.ndarray, mean: np.ndarray, sigma: np.ndarray, ence_bins: int) -> dict:
+    """Return the measures that take one standard deviation per molecule."""
+    from scipy.stats import spearmanr
+
+    error = np.abs(mean - y)
+    variance = sigma**2
+    usable = np.isfinite(sigma) & (sigma > 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        nll = np.log(2 * np.pi * variance) / 2 + error**2 / (2 * variance)
+    levels = np.arange(1, 100) / 100
+    inside = [np.mean(sigma * normal_quantile(level) >= error) for level in levels]
+    miscalibration_area = float(0.01 * np.abs(np.array(inside) - levels).sum())
+
+    order = np.argsort(variance, kind="stable")
+    bins = min(len(y), ence_bins)
+    root_mean_variance = np.array([np.sqrt(part.mean()) for part in np.array_split(variance[order], bins)])
+    rmse = np.array([np.sqrt((part**2).mean()) for part in np.array_split(error[order], bins)])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        relative = np.abs(root_mean_variance - rmse) / root_mean_variance
+    finite = sigma[np.isfinite(sigma)]
+    return {
+        "n_test": len(y),
+        "n_unusable_sigma": int((~usable).sum()),
+        "rmse": float(np.sqrt((error**2).mean())),
+        "mae": float(error.mean()),
+        "spearman": float(spearmanr(error, sigma).correlation) if np.ptp(sigma[usable]) > 0 else math.nan,
+        "nll": float(nll[np.isfinite(nll)].mean()) if np.isfinite(nll).any() else math.nan,
+        "miscalibration_area": miscalibration_area,
+        "ence": float(relative[np.isfinite(relative)].mean()) if np.isfinite(relative).any() else math.nan,
+        "sharpness": float(np.sqrt((finite**2).mean())),
+        "cv": float(finite.std(ddof=1) / finite.mean()) if len(finite) > 1 and finite.mean() > 0 else math.nan,
+        "confidence_curve_area": confidence_curve_area(error, sigma),
+    }
+
+
+def confidence_curve_area(error: np.ndarray, sigma: np.ndarray) -> float:
+    """Return the area between the confidence curve (RMSE) and its oracle.
+
+    The most uncertain 0%, 2%, ..., 98% of the molecules are left out in turn
+    and the RMSE of the rest is taken; the oracle leaves out the largest errors
+    instead. The area is the sum of the differences, as in the original study.
+    """
+
+    def curve(key: np.ndarray) -> np.ndarray:
+        squared = error[np.argsort(key, kind="stable")] ** 2
+        running = np.sqrt(np.cumsum(squared) / np.arange(1, len(squared) + 1))
+        kept = np.rint((len(squared) - 1) * (1 - np.arange(0, 1, 0.02))).astype(int)
+        return running[kept]
+
+    return float((curve(np.where(np.isnan(sigma), np.inf, sigma)) - curve(error)).sum())
+
+
+def interval_metrics(y: np.ndarray, lower: np.ndarray, upper: np.ndarray, alpha: float) -> dict:
+    """Return the measures of intervals meant to hold the value with probability 1 - alpha."""
+    width = upper - lower
+    below = np.clip(lower - y, 0, None)
+    above = np.clip(y - upper, 0, None)
+    return {
+        "n_test": len(y),
+        "coverage": float(((y >= lower) & (y <= upper)).mean()),
+        "mean_width": float(width.mean()),
+        "median_width": float(np.median(width)),
+        "interval_score": float((width + 2 / alpha * (below + above)).mean()),
+    }
+
+
+def evaluate_draw(
+    table: pd.DataFrame, calibration: np.ndarray, test: np.ndarray, alphas: list[float], sigma_alpha: float, ence_bins: int
+) -> tuple[list[dict], list[dict]]:
+    """Calibrate on some rows of one target and measure on others. Return the two lists of table rows."""
+    y = table["y"].to_numpy()
+    sigma_rows, interval_rows = [], []
+
+    def record(method: str, kind: str, mean, sigma, intervals: dict) -> None:
+        label = {"method": method, "calibration": kind, "n_calibration": int(calibration.sum())}
+        sigma_rows.append(label | sigma_metrics(y[test], mean[test], sigma[test], ence_bins))
+        for alpha, (lower, upper) in intervals.items():
+            interval_rows.append(label | {"alpha": alpha} | interval_metrics(y[test], lower[test], upper[test], alpha))
+
+    for method in VARIANCE_METHODS:
+        mean, variance = mean_and_variance(table, method)
+        with np.errstate(invalid="ignore"):
+            sigma = np.sqrt(variance)
+        error = np.abs(mean - y)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = error / sigma
+        record(method, "raw", mean, sigma, {a: (mean - normal_quantile(1 - a) * sigma, mean + normal_quantile(1 - a) * sigma) for a in alphas})  # fmt: skip
+        squared = ratio[calibration] ** 2
+        factor = math.sqrt(squared[np.isfinite(squared)].mean())
+        scaled = factor * sigma
+        record(method, "scaled", mean, scaled, {a: (mean - normal_quantile(1 - a) * scaled, mean + normal_quantile(1 - a) * scaled) for a in alphas})  # fmt: skip
+        quantiles = {a: conformal_quantile(ratio[calibration], a) for a in {*alphas, sigma_alpha}}
+        record(method, "conformal", mean, quantiles[sigma_alpha] * sigma, {a: (mean - quantiles[a] * sigma, mean + quantiles[a] * sigma) for a in alphas})  # fmt: skip
+
+    raw = {a: (table[f"quantile_{a}_lower"].to_numpy(), table[f"quantile_{a}_upper"].to_numpy()) for a in alphas}
+    conformal = {}
+    for alpha, (lower, upper) in raw.items():
+        shift = conformal_quantile(np.maximum(lower - y, y - upper)[calibration], alpha)
+        conformal[alpha] = (lower - shift, upper + shift)
+    for kind, intervals in (("raw", raw), ("conformal", conformal)):
+        lower, upper = intervals[sigma_alpha]
+        record("quantile", kind, (raw[sigma_alpha][0] + raw[sigma_alpha][1]) / 2, (upper - lower) / 2, intervals)
+    return sigma_rows, interval_rows
+
+
+def evaluate_fold(root: Path, dataset: str, repeat: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Evaluate every target, protocol and draw of one repeat of a dataset."""
+    analysis = load_analysis(root)
+    alphas = [float(alpha) for alpha in load_training(root)["methods"]["quantile"]["alphas"]]
+    predictions = pd.read_csv(root / PREDICTIONS_DIR / dataset / f"repeat_{repeat}.csv")
+    sigma_rows, interval_rows = [], []
+    for target, table in predictions.groupby("target", sort=False):
+        table = table.reset_index(drop=True)
+        for protocol in ("exchangeable", "shift"):
+            name = f"{dataset}/repeat_{repeat}"
+            for draw, calibration, test in draws(table, protocol, analysis["redraws"], name):
+                label = {"dataset": dataset, "target": target, "repeat": repeat, "protocol": protocol, "draw": draw}
+                new = evaluate_draw(table, calibration, test, alphas, analysis["sigma_alpha"], analysis["ence_bins"])
+                sigma_rows += [label | row for row in new[0]]
+                interval_rows += [label | row for row in new[1]]
+    return pd.DataFrame(sigma_rows), pd.DataFrame(interval_rows)
+
+
+def summarize(table: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
+    """Average over the draws of each repeat, then give the mean and standard deviation over repeats."""
+    groups = [key for key in keys if key not in ("repeat", "draw")]
+    values = [name for name in table if name not in keys and not name.startswith("n_")]
+    per_repeat = table.groupby([*groups, "repeat"], sort=False)[values].mean()
+    grouped = per_repeat.groupby(groups, sort=False)
+    summary = grouped.mean().add_suffix("_mean").join(grouped.std(ddof=0).add_suffix("_std"))
+    summary.insert(0, "repeats", grouped.size())
+    return summary[["repeats", *(f"{name}_{part}" for name in values for part in ("mean", "std"))]].reset_index()
+
+
+def metrics_all(root: Path, datasets: list[str] | None = None, workers: int = 8) -> bool:
+    """Evaluate every repeat that has predictions and write the tables. Return whether all had."""
+    folds = sorted({(job.dataset, job.repeat) for job in list_jobs(root, datasets)})
+    ready = [fold for fold in folds if fold_state(root, *fold) == "done"]
+    for dataset, repeat in sorted(set(folds) - set(ready)):
+        print(f"  {dataset} repeat {repeat}: no up-to-date predictions; run `uqbench predict` first")
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(evaluate_fold, [root] * len(ready), *zip(*ready))) if ready else []
+    if not results:
+        return False
+    order = {name: position for position, name in enumerate(dict.fromkeys(dataset for dataset, _ in folds))}
+    outputs = {"sigma": (pd.concat([result[0] for result in results]), KEYS)}
+    outputs["interval"] = (pd.concat([result[1] for result in results]), [*KEYS, "alpha"])
+    (root / RESULTS_DIR).mkdir(exist_ok=True)
+    for name, (table, keys) in outputs.items():
+        if datasets:  # keep the rows of the other datasets
+            path = root / RESULTS_DIR / f"metrics_{name}.csv"
+            if path.exists():
+                old = pd.read_csv(path)
+                table = pd.concat([old[~old["dataset"].isin(set(table["dataset"]))], table])
+        table = table.sort_values("dataset", key=lambda column: column.map(order), kind="stable")
+        table.to_csv(root / RESULTS_DIR / f"metrics_{name}.csv", index=False, lineterminator="\n", float_format="%.8g")
+        summary = summarize(table, keys)
+        summary.to_csv(root / REPORTS_DIR / f"metrics_{name}_summary.csv", index=False, lineterminator="\n", float_format="%.6g")
+        print(f"{len(table)} rows in {RESULTS_DIR / f'metrics_{name}.csv'}, {len(summary)} in the summary")
+    return len(ready) == len(folds)
