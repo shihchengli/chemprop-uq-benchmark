@@ -174,6 +174,12 @@ deviation on each side), 0.1 and 0.05. Everything else is Chemprop's default
 the name of the model, so a rerun starts from the same state. Datasets that mix
 species give the species columns to the models as extra inputs.
 
+The evidential models use the loss of Chemprop 1, the version used for the
+manuscript. It has the same formula as the loss of Chemprop 2, but first raises
+the parameter v of the predicted distribution to at least 1e-5. The loss is
+defined in [`src/uqbench/v1.py`](src/uqbench/v1.py) and added to Chemprop's
+command line, so that everything else in the training is unchanged.
+
 The trained models are kept in `runs/` (not under version control, about 1.3 MB
 each), next to the exact command, the seed, the versions of Chemprop and torch,
 the training log and the checksums of the model and of the training file. Each

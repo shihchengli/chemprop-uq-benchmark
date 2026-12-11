@@ -36,7 +36,10 @@ methods:
     task: regression-mve
   evidential:
     task: regression-evidential
-    options: {loss-function: evidential, v-kl: 0.2}   # v-kl: evidential regularization
+    # evidential-v1: Chemprop's evidential loss with the floor of 1e-5 on the
+    # parameter v that Chemprop 1 (used for the manuscript) applies in the loss.
+    # It is defined in src/uqbench/v1.py. v-kl: evidential regularization.
+    options: {loss-function: evidential-v1, v-kl: 0.2}
   quantile:
     task: regression-quantile
     options: {loss-function: quantile}

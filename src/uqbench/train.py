@@ -47,6 +47,8 @@ TRAINING_CONFIG = Path("config") / "training.yaml"
 RUNS_DIR = Path("runs")
 MANIFEST = Path("data") / "reports" / "training_manifest.csv"
 MODEL_FILE = Path("model_0") / "best.pt"
+# Losses defined in uqbench.v1 (named here so that this module does not import Chemprop).
+OWN_LOSSES = {"evidential-v1"}
 
 
 @dataclass(frozen=True)
@@ -160,8 +162,11 @@ def chemprop_command(
 
     ``features`` are columns of the fold file given to the model as extra inputs.
     """
+    # A loss that Chemprop does not have is added by running its command line through uqbench.v1_cli.
+    own_loss = dict(job.options).get("loss-function") in OWN_LOSSES
+    program = [sys.executable, "-m", "uqbench.v1_cli"] if own_loss else [str(Path(sys.executable).with_name("chemprop"))]
     command = [
-        str(Path(sys.executable).with_name("chemprop")), "train",
+        *program, "train",
         "--data-path", str(fold),
         "--smiles-columns", "smiles",
         "--target-columns", *targets,
