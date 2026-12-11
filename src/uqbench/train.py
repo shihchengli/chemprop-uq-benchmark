@@ -235,7 +235,10 @@ def run_job(root: Path, job: Job, gpu: str) -> str:
     output.mkdir(parents=True)
     started = time.time()
     with open(output / "train.log", "w") as log:
-        environment = os.environ | {"CUDA_VISIBLE_DEVICES": gpu}
+        # One thread per job: by default every job starts a thread per CPU core,
+        # which overloads the machine when many jobs run at once.
+        threads = {name: "1" for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")}
+        environment = os.environ | {"CUDA_VISIBLE_DEVICES": gpu} | threads
         # The recorded command has paths relative to the root, so it runs from there.
         status = subprocess.run(
             plan["command"], stdout=log, stderr=subprocess.STDOUT, env=environment, cwd=root
