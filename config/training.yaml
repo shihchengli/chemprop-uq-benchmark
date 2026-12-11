@@ -1,0 +1,41 @@
+# Training of the models whose uncertainties are compared.
+#
+# Every dataset partitioned in stage 2 is trained `repeats` times. In repeat r
+# (counted from 0), with the 10 subsets of the partition:
+#
+#   held back    subsets 2r and 2r+1      (20%; for calibration and testing)
+#   validation   subset (2r+2) mod 10     (10%; selects the best epoch)
+#   training     the other seven subsets  (70%)
+#
+# Training reads only the training and validation molecules. The held-back
+# molecules are used in later stages, with the saved models.
+
+repeats: 5
+epochs: 100
+
+# Options passed to every `chemprop train` call. Everything else is left at
+# Chemprop's defaults, including the atom featurizer (V2).
+chemprop_options: {}
+
+# One entry per kind of model. `task` is Chemprop's task type and `options`
+# are further `chemprop train` options. `members` trains that many models that
+# differ only in their random seed; `alphas` trains one model per value, as
+# Chemprop's `--alpha` (the two quantiles are alpha/2 and 1 - alpha/2).
+methods:
+  ensemble:
+    task: regression
+    members: 5
+  dropout:
+    task: regression
+    options: {dropout: 0.1}
+  mve:
+    task: regression-mve
+  evidential:
+    task: regression-evidential
+    options: {v-kl: 0.2}   # evidential regularization; Chemprop's command line defaults to 0
+  quantile:
+    task: regression-quantile
+    # 0.3173: the interval of one standard deviation on each side (68.27%),
+    # used when quantile intervals are compared with standard deviations.
+    # 0.1 and 0.05: 90% and 95% intervals, reported as intervals.
+    alphas: [0.3173, 0.1, 0.05]

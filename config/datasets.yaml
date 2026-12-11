@@ -55,18 +55,19 @@ sources:
     filename: ld50_zhu.csv
     sha256: c7a1bc636d7221288131880e79cd4fcd79c064733a48479c28b69c4506b65853
 
-  # AstraZeneca rat hepatocyte intrinsic clearance, ChEMBL assay CHEMBL3301371.
-  # An extract of ChEMBL 37 kept in this repository (license: CC BY-SA 3.0, see
-  # data/external/README.md), so no run depends on ChEMBL being reachable.
+  # AstraZeneca hepatocyte intrinsic clearance in rat (assay CHEMBL3301371) and
+  # human (CHEMBL3301372). An extract of ChEMBL 37 kept in this repository
+  # (license: CC BY-SA 3.0, see data/external/README.md), so no run depends on
+  # ChEMBL being reachable.
   # `uqbench verify-chembl` re-derives it from ChEMBL and compares: through
   # the web API while it serves the pinned release, or from the archived
   # SQLite dump of that release (5.8 GB; `dump_sha256` is the value ChEMBL
   # publishes in the release's checksums.txt).
-  chembl_clearance_rat:
-    path: data/external/chembl_CHEMBL3301371_rat_hepatocyte_clearance.csv
-    sha256: 0a6a45802ae612d50cd93e26e15161d78c250927a0a6a849c8fd5beb35adcca2
+  chembl_clearance:
+    path: data/external/chembl_hepatocyte_clearance_rat_human.csv
+    sha256: dcdecc26d940bfe6791520cb23de44e6f134ada4cb27e1f2dc142f5b492dc232
     chembl:
-      assay: CHEMBL3301371
+      assays: [CHEMBL3301371, CHEMBL3301372]
       release: ChEMBL_37
       dump_url: https://ftp.ebi.ac.uk/pub/databases/chembl/ChEMBLdb/releases/chembl_37/chembl_37_sqlite.tar.gz
       dump_sha256: 33c203740555f96067710cdfc1c3c55d890660e5908ec5cbf5817492c290d281
@@ -82,7 +83,8 @@ sources:
 
 # Each dataset: `source`, the SMILES column, and `targets` mapping the output
 # column name to the column name in the raw file. Optional `filters` keep only
-# the rows where a column equals a value (`equals`) or is empty (`is_null`).
+# the rows where a column equals a value (`equals`), is empty (`is_null`) or is
+# above a value (`greater_than`).
 # Repeated molecules are always merged by the median of each target.
 # Optional `extra_columns` (same mapping form as `targets`) are carried along
 # unchanged; if merged molecules disagree, their values are joined with ";".
@@ -125,46 +127,59 @@ datasets:
     smiles: smiles
     targets: {score: score}
 
-  # PPBR: the TDC file mixes five species. Keep the human assay only.
+  # PPBR: the TDC file mixes five species. All are kept: a molecule measured in
+  # several species gives one row per species, and the species is given to the
+  # models as extra input features (`species` is explained at `clearance`).
   ppbr:
     source: tdc_ppbr_az
     smiles: Drug
     targets: {ppbr: Y}
-    filters:
-      - {column: Species, equals: Homo sapiens}
+    species:
+      column: Species
+      values:
+        Homo sapiens: human
+        Rattus norvegicus: rat
+        Canis lupus familiaris: dog
+        Mus musculus: mouse
+        Cavia porcellus: guinea_pig
   ld50:
     source: tdc_ld50_zhu
     smiles: X
     targets: {ld50: Y}
 
-  # Clearance: rat hepatocytes only, and only real measurements. Rows that
-  # ChEMBL records as "<3" or ">150" (assay limits) are removed.
+  # Clearance: rat and human hepatocytes. All rows are kept, and a value that
+  # ChEMBL records as "<3" or ">150" (an assay limit) is used as the number it
+  # is, like every other value; `censored` records which rows these are
+  # ("<", ">" or empty) and is not used for anything else.
+  #
+  # `species` names the species of each row from a column of the raw file and
+  # gives each a short name. A molecule measured in two species gives two rows,
+  # and the cleaned file has the columns `species` and `species_<name>` (0/1).
+  # The training stage gives the 0/1 columns to the models as extra input
+  # features, so that the two measurements of a molecule are different cases.
   clearance:
-    source: chembl_clearance_rat
+    source: chembl_clearance
     smiles: canonical_smiles
     targets: {clearance: standard_value}
-    extra_columns: {chembl_id: molecule_chembl_id}  # ChEMBL asks that its ids be preserved
-    filters:
-      - {column: standard_relation, is_null: true}
+    extra_columns:
+      chembl_id: molecule_chembl_id  # ChEMBL asks that its ids be preserved
+      censored: standard_relation
+    species:
+      column: assay_chembl_id
+      values: {CHEMBL3301371: rat, CHEMBL3301372: human}
 
-  # HLM and RLM: the Biogen file has no censoring flags, but a large share of
-  # the molecules carry exactly the lowest value (958 of 3,087 for HLM, 346 of
-  # 3,054 for RLM), which marks the lower limit of the assay. These rows are
-  # removed, as the censored rows of Clearance are; the limit is inferred from
-  # the repeated value. The few hPPB and rPPB values of exactly 2.0 (100%
-  # unbound; 8 and 6 molecules) are kept.
+  # The Biogen file has no censoring flags. A large share of the HLM and RLM
+  # molecules carry exactly the lowest value (958 of 3,087 and 346 of 3,054),
+  # which marks the lower limit of the assay, and a few hPPB and rPPB values
+  # are exactly 2.0 (100% unbound). All are used as the numbers they are.
   hlm:
     source: biogen_adme
     smiles: SMILES
     targets: {log_hlm_clint: LOG HLM_CLint (mL/min/kg)}
-    filters:
-      - {column: LOG HLM_CLint (mL/min/kg), greater_than: 0.675686709}
   rlm:
     source: biogen_adme
     smiles: SMILES
     targets: {log_rlm_clint: LOG RLM_CLint (mL/min/kg)}
-    filters:
-      - {column: LOG RLM_CLint (mL/min/kg), greater_than: 1.027920136}
   mdr1_mdck_er:
     source: biogen_adme
     smiles: SMILES

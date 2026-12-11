@@ -14,15 +14,15 @@ rows:
   - {name: Delaney, dataset: delaney}
   - {name: FreeSolv, dataset: freesolv}
   - {name: Lipo, dataset: lipo}
-  # Clearance is now the rat hepatocyte assay taken from the AstraZeneca
-  # deposition in ChEMBL, and PPBR keeps only the human assay.
+  # Clearance now comes from the AstraZeneca deposition in ChEMBL, with both
+  # species. The data points are (molecule, species) pairs, also for PPBR.
   - name: Clearance
     dataset: clearance
-    description: rat hepatocyte intrinsic clearance
+    description: hepatocyte clearance (rat and human)
     reference: \citenum{wenlock2015experimental}
   - name: PPBR
     dataset: ppbr
-    description: human plasma protein binding rates
+    description: plasma protein binding rates
   - {name: LD50, dataset: ld50}
   - {name: HLM, dataset: hlm}
   - {name: MDR1-MDCK ER, dataset: mdr1_mdck_er}

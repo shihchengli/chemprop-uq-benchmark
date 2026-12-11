@@ -1,7 +1,7 @@
 """Keep the dataset table of the manuscript in step with the cleaned datasets.
 
 For each row listed in ``config/table.yaml``, the number of tasks is taken from
-``config/datasets.yaml`` and the number of data points from the cleanup report.
+``config/datasets.yaml`` and the number of data points (rows) from the cleanup report.
 A description or reference given in ``config/table.yaml`` replaces the cell of
 the manuscript. Anything after the number in the data-points cell (a table
 note mark, for instance) is kept, and so are all other rows and all other text.
@@ -37,7 +37,7 @@ def table_rows(root: Path) -> tuple[str, dict[str, dict]]:
         if dataset not in recorded:
             raise ValueError(f"{name}: dataset '{dataset}' is not in the cleanup report")
         rows[name] = {key: row[key] for key in ("description", "reference") if key in row}
-        rows[name] |= {"tasks": str(len(datasets[dataset]["targets"])), "count": f"{recorded[dataset]['molecules']:,}"}
+        rows[name] |= {"tasks": str(len(datasets[dataset]["targets"])), "count": f"{recorded[dataset]['data_points']:,}"}
     return table["label"], rows
 
 

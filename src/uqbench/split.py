@@ -130,7 +130,8 @@ def summarize(name: str, split: pd.DataFrame, parameters: dict) -> dict:
 def split_dataset(root: Path, name: str, parameters: dict) -> pd.DataFrame:
     """Compute the partition of one cleaned dataset, after verifying its file."""
     molecules = pd.read_csv(verify_processed(root, name), usecols=["id", "smiles"])
-    return split_frame(molecules, parameters)
+    # A molecule measured in several species has several rows but one partition entry.
+    return split_frame(molecules.drop_duplicates("id"), parameters)
 
 
 def split_all(root: Path, names: list[str] | None = None, check: bool = False) -> bool:

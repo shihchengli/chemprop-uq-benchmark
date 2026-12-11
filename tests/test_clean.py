@@ -35,6 +35,7 @@ def test_clean_frame_counts_and_median():
         "rows_unusable_smiles": 2,
         "molecules_repeated": 1,
         "rows_merged_away": 2,
+        "data_points": 3,
         "molecules": 3,
         "molecules_multi_fragment": 1,
     }
@@ -147,3 +148,35 @@ def test_archive_member_and_row_subsets(tmp_path):
     table = read_source(archive, spec)
     assert list(table["smiles"]) == ["C", "CCC", "CCCC"]
     assert list(table["part"]) == ["train", "train", "test"]
+
+
+def test_species_are_kept_apart_and_one_hot_encoded():
+    raw = pd.DataFrame(
+        {
+            "SMILES": ["CCO", "OCC", "CCO", "CCN", "CCN"],
+            "value": [1.0, 3.0, 10.0, 5.0, 7.0],
+            "kind": ["rat", "rat", "human", "human", "human"],
+            "flag": ["<", None, None, None, ">"],
+        }
+    )
+    spec = {
+        **SPEC,
+        "extra_columns": {"censored": "flag"},
+        "species": {"column": "kind", "values": {"rat": "rat", "human": "human"}},
+    }
+    frame, counts = clean_frame(raw, spec)
+    assert list(frame.columns) == ["id", "smiles", "species", "species_rat", "species_human", "y", "censored"]
+    assert counts["data_points"] == 3 and counts["molecules"] == 2
+    assert counts["molecules_repeated"] == 2 and counts["rows_merged_away"] == 2
+    rows = {(row.smiles, row.species): row for row in frame.itertuples()}
+    assert rows[("CCO", "rat")].y == 2.0 and rows[("CCO", "human")].y == 10.0  # only repeats within a species merge
+    assert rows[("CCO", "rat")].censored == "<" and rows[("CCN", "human")].censored == ">"
+    assert (rows[("CCO", "rat")].species_rat, rows[("CCO", "rat")].species_human) == (1, 0)
+    assert rows[("CCO", "rat")].id == rows[("CCO", "human")].id  # one id per molecule
+    assert list(frame["id"]) == sorted(frame["id"])
+
+
+def test_unnamed_species_is_an_error():
+    raw = pd.DataFrame({"SMILES": ["CCO"], "value": [1.0], "kind": ["cat"]})
+    with pytest.raises(ValueError, match="species"):
+        clean_frame(raw, {**SPEC, "species": {"column": "kind", "values": {"rat": "rat"}}})

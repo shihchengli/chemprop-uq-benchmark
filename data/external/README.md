@@ -1,12 +1,17 @@
 # Data kept in the repository
 
-## `chembl_CHEMBL3301371_rat_hepatocyte_clearance.csv`
+## `chembl_hepatocyte_clearance_rat_human.csv`
 
-An extract of **ChEMBL release 37**: every activity record of assay
-[CHEMBL3301371](https://www.ebi.ac.uk/chembl/assay_report_card/CHEMBL3301371/)
-(AstraZeneca, intrinsic clearance in rat hepatocytes; part of deposition
-CHEMBL3301361), with ChEMBL molecule ids preserved. Rows whose
-`standard_relation` is `<` or `>` are censored at the assay limits (3 and 150).
+An extract of **ChEMBL release 37**: every activity record of two assays of
+AstraZeneca's deposition CHEMBL3301361, with ChEMBL molecule ids preserved:
+
+- [CHEMBL3301371](https://www.ebi.ac.uk/chembl/assay_report_card/CHEMBL3301371/),
+  intrinsic clearance in rat hepatocytes (837 rows);
+- [CHEMBL3301372](https://www.ebi.ac.uk/chembl/assay_report_card/CHEMBL3301372/),
+  intrinsic clearance in human hepatocytes (408 rows).
+
+The column `assay_chembl_id` says which is which. Rows whose
+`standard_relation` is `<` or `>` are censored at the assay limits.
 
 **License.** ChEMBL data is distributed under the
 [Creative Commons Attribution-ShareAlike 3.0 Unported](https://creativecommons.org/licenses/by-sa/3.0/)

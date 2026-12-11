@@ -23,6 +23,13 @@ targets; with three or more copies the merged row could combine values from
 different copies. Every QM9 merge is of two copies: distinct 3D structures
 whose SMILES are the same.
 
+A dataset that mixes species (``species`` in the configuration) keeps one row
+per molecule and species: the same molecule measured in two species gives two
+rows, and only repeats within a species are merged. The species is written as a
+column and as one 0/1 column per species (``species_<name>``), which the
+training stage gives to the models as extra input features. A molecule keeps
+the same ``id`` in all its rows.
+
 A dataset may also define noisy copies of a target (``noise`` in the
 configuration). The noise is Gaussian, drawn from a seeded generator for the
 molecules in order of their id, so it depends only on the set of molecules.
@@ -80,17 +87,32 @@ def apply_filters(frame: pd.DataFrame, filters: list[dict]) -> pd.DataFrame:
     return frame
 
 
+def species_columns(spec: dict) -> list[str]:
+    """Return the names of the 0/1 species columns of a dataset (none if it has no species)."""
+    if "species" not in spec:
+        return []
+    return [f"species_{name}" for name in dict.fromkeys(spec["species"]["values"].values())]
+
+
 def clean_frame(raw: pd.DataFrame, spec: dict) -> tuple[pd.DataFrame, dict]:
     """Clean one raw table. Return the cleaned table and the counts for the report."""
     targets = list(spec["targets"])
     extras = list(spec.get("extra_columns", {}))
+    species = spec.get("species")
     counts = {"rows_raw": len(raw)}
 
     frame = apply_filters(raw, spec.get("filters", []))
     counts["rows_after_filters"] = len(frame)
 
-    frame = frame[[spec["smiles"], *spec["targets"].values(), *spec.get("extra_columns", {}).values()]]
-    frame.columns = ["smiles", *targets, *extras]
+    frame = frame[[spec["smiles"], *spec["targets"].values(), *spec.get("extra_columns", {}).values()]
+                  + ([species["column"]] if species else [])]  # fmt: skip
+    frame.columns = ["smiles", *targets, *extras] + (["species"] if species else [])
+    if species:
+        unknown = set(frame["species"].dropna().unique()) - set(species["values"])
+        if unknown or frame["species"].isna().any():
+            raise ValueError(f"species without a name in the configuration: {sorted(map(str, unknown)) or 'missing'}")
+        frame["species"] = frame["species"].map(species["values"])
+    keys = ["smiles", "species"] if species else ["smiles"]
     frame = frame.dropna(subset=targets, how="all")
     counts["rows_with_target"] = len(frame)
 
@@ -102,26 +124,31 @@ def clean_frame(raw: pd.DataFrame, spec: dict) -> tuple[pd.DataFrame, dict]:
     counts["rows_unusable_smiles"] = int(frame["smiles"].isna().sum())
     frame = frame.dropna(subset=["smiles"])
 
-    copies = frame.groupby("smiles").size()
-    counts["molecules_repeated"] = int((copies > 1).sum())
-    counts["rows_merged_away"] = int((copies - 1).sum())
+    copies = frame.groupby(keys)["smiles"].transform("size")
+    counts["molecules_repeated"] = int(frame[copies > 1].drop_duplicates(keys).shape[0])
+    counts["rows_merged_away"] = int((1 - 1 / copies).sum().round())
     aggregation = {target: "median" for target in targets}
     aggregation |= {extra: lambda values: ";".join(sorted(set(values.dropna().astype(str)))) for extra in extras}
     # Only the repeated molecules need merging; the others pass through with
     # the same types the merge gives (much faster for large datasets).
-    repeated = frame["smiles"].map(copies) > 1
+    repeated = copies > 1
     single = frame[~repeated].astype({target: float for target in targets})
     for extra in extras:
         single[extra] = single[extra].astype(str).where(single[extra].notna(), "")
-    merged = frame[repeated].groupby("smiles", as_index=False).agg(aggregation)
-    frame = pd.concat([single, merged.astype(single.dtypes)]) if len(merged) else single
-    counts["molecules"] = len(frame)
-    counts["molecules_multi_fragment"] = int(frame["smiles"].str.contains(".", regex=False).sum())
+    merged = frame[repeated].groupby(keys, as_index=False).agg(aggregation)
+    frame = pd.concat([single, merged[single.columns].astype(single.dtypes)]) if len(merged) else single
+    counts["data_points"] = len(frame)
+    molecules = frame.drop_duplicates("smiles")
+    counts["molecules"] = len(molecules)
+    counts["molecules_multi_fragment"] = int(molecules["smiles"].str.contains(".", regex=False).sum())
 
     frame.insert(0, "id", frame["smiles"].map(molecule_id))
-    if frame["id"].duplicated().any():
+    if frame.drop_duplicates("smiles")["id"].duplicated().any():
         raise RuntimeError("molecule id collision; increase ID_LENGTH")
-    frame = frame.sort_values("id", kind="stable").reset_index(drop=True)
+    frame = frame.sort_values(["id", *keys[1:]], kind="stable").reset_index(drop=True)
+    frame = frame[["id", "smiles", *keys[1:], *targets, *extras]]
+    for position, column in enumerate(species_columns(spec)):
+        frame.insert(3 + position, column, (frame["species"] == column.removeprefix("species_")).astype(int))
     for column, rule in spec.get("noise", {}).items():
         frame[column] = noisy_target(frame, rule)
     return frame, counts

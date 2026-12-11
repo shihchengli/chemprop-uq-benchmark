@@ -83,7 +83,8 @@ def _normalize(frame: pd.DataFrame) -> pd.DataFrame:
     # records are returned.
     frame["_number"] = frame["molecule_chembl_id"].str.removeprefix("CHEMBL").astype(int)
     frame["_relation"] = frame["standard_relation"].fillna("")
-    frame = frame.sort_values(["_number", "standard_value", "_relation", "canonical_smiles"], kind="stable")
+    sort_keys = ["_number", "standard_value", "_relation", "canonical_smiles", "assay_chembl_id"]
+    frame = frame.sort_values(sort_keys, kind="stable")
     return frame.drop(columns=["_number", "_relation"]).reset_index(drop=True)
 
 
@@ -107,8 +108,8 @@ def assay_from_api(assay: str, release: str) -> pd.DataFrame:
     return _normalize(pd.DataFrame(rows, columns=COLUMNS))
 
 
-def assay_from_dump(assay: str, dump_url: str, dump_sha256: str, cache_dir: Path) -> pd.DataFrame:
-    """Read an assay from the archived SQLite dump of a ChEMBL release.
+def assay_from_dump(assays: list[str], dump_url: str, dump_sha256: str, cache_dir: Path) -> pd.DataFrame:
+    """Read assays from the archived SQLite dump of a ChEMBL release.
 
     The dump is downloaded to ``cache_dir`` (and kept there, verified by
     checksum). The database is unpacked only for the query and then removed.
@@ -124,7 +125,7 @@ def assay_from_dump(assay: str, dump_url: str, dump_sha256: str, cache_dir: Path
                     target.write(block)
         connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
         try:
-            frame = pd.read_sql_query(QUERY, connection, params=[assay])
+            frame = pd.concat([pd.read_sql_query(QUERY, connection, params=[assay]) for assay in assays])
         finally:
             connection.close()
     finally:
@@ -133,15 +134,15 @@ def assay_from_dump(assay: str, dump_url: str, dump_sha256: str, cache_dir: Path
 
 
 def assay_csv(spec: dict, cache_dir: Path, from_dump: bool = False) -> bytes:
-    """Re-derive the assay extract from ChEMBL and return it as CSV bytes.
+    """Re-derive the extract (one or more assays) from ChEMBL and return it as CSV bytes.
 
     Uses the web API, which raises ReleaseMismatch unless it serves the pinned
     release, or the archived database dump if ``from_dump`` is set.
     """
     if from_dump:
-        frame = assay_from_dump(spec["assay"], spec["dump_url"], spec["dump_sha256"], cache_dir)
+        frame = assay_from_dump(spec["assays"], spec["dump_url"], spec["dump_sha256"], cache_dir)
     else:
-        frame = assay_from_api(spec["assay"], spec["release"])
+        frame = _normalize(pd.concat([assay_from_api(assay, spec["release"]) for assay in spec["assays"]]))
     return frame.to_csv(index=False, lineterminator="\n").encode()
 
 

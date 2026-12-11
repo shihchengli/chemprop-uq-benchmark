@@ -3,7 +3,7 @@ import pytest
 
 from uqbench import chembl
 
-SPEC = {"assay": "CHEMBL1", "release": "ChEMBL_37", "dump_url": "https://example.org/dump.tar.gz", "dump_sha256": "0"}
+SPEC = {"assays": ["CHEMBL1"], "release": "ChEMBL_37", "dump_url": "https://example.org/dump.tar.gz", "dump_sha256": "0"}
 
 
 def activity(molecule, value, relation=None):
@@ -72,7 +72,7 @@ def test_extract_is_compared_with_either_route(monkeypatch, tmp_path):
     assert chembl.matches_chembl(SPEC, extract, tmp_path)
     assert dump_calls == []
     assert chembl.matches_chembl(SPEC, extract, tmp_path, from_dump=True)
-    assert dump_calls == [("CHEMBL1", SPEC["dump_url"])]
+    assert dump_calls == [(["CHEMBL1"], SPEC["dump_url"])]
 
     extract.write_text(extract.read_text().replace("5.5", "5.6"))
     assert not chembl.matches_chembl(SPEC, extract, tmp_path)
@@ -83,3 +83,19 @@ def test_unexpected_relation_is_refused():
     frame["standard_value"] = frame["standard_value"].astype(float)
     with pytest.raises(ValueError, match="unexpected standard_relation"):
         chembl._normalize(frame.reindex(columns=chembl.COLUMNS))
+
+
+def test_several_assays_are_combined_in_a_fixed_order(monkeypatch, tmp_path):
+    monkeypatch.setattr(chembl, "api_release", lambda: "ChEMBL_37")
+    pages = {
+        "CHEMBL1": [activity("CHEMBL5", "3.0", "<")],
+        "CHEMBL2": [dict(activity("CHEMBL5", "3.0", "<"), assay_chembl_id="CHEMBL2"), activity("CHEMBL4", "9.0")],
+    }
+    monkeypatch.setattr(
+        chembl, "_get", lambda url: {"activities": pages[url.split("assay_chembl_id=")[1].split("&")[0]], "page_meta": {"next": None}}
+    )
+    both = chembl.assay_csv({**SPEC, "assays": ["CHEMBL1", "CHEMBL2"]}, tmp_path).decode().splitlines()
+    reversed_order = chembl.assay_csv({**SPEC, "assays": ["CHEMBL2", "CHEMBL1"]}, tmp_path).decode().splitlines()
+    assert both == reversed_order  # the order of the assays does not matter
+    assert [line.split(",")[0] for line in both[1:]] == ["CHEMBL4", "CHEMBL5", "CHEMBL5"]
+    assert [line.split(",")[-1] for line in both[1:]][1:] == ["CHEMBL1", "CHEMBL2"]

@@ -49,15 +49,29 @@ SMILES (with stereochemistry) are identical. Nothing else is normalized:
   Every merge in QM9 is of two entries, which are distinct 3D structures with
   the same SMILES, so each merged value is the mean of the pair.
 
-**Censored values.** Measurements recorded at an assay limit are removed where
-they can be identified:
+**Censored values.** Some measurements sit at an assay limit. They are used
+as the numbers they are, as in the original study, and nothing in the workflow
+treats them differently: Chemprop cannot train a quantile model on censored
+values, and handling them for one method only would make the methods
+incomparable. Where ChEMBL flags them (Clearance), the `censored` column of the
+cleaned file records `<` or `>`; it is a record only and is not given to the
+models. Elsewhere the limits can only be recognized by a repeated value: 958 of
+3,087 HLM values and 346 of 3,054 RLM values are exactly the lowest value, and
+a few hPPB, rPPB and PPBR values are at their upper limit. Consequently the
+intervals for these datasets are intervals for the reported value, which is the
+censored measurement.
 
-- **Clearance**: rows that ChEMBL flags as `<` or `>` (see below).
-- **HLM and RLM**: the Biogen file has no flags, but 958 of 3,087 HLM values
-  and 346 of 3,054 RLM values are exactly the lowest value, which marks the
-  lower limit of the assay. These rows are removed.
-- Not removed: the 8 hPPB and 6 rPPB values of exactly 100% unbound, and the
-  4 PPBR values at the upper limit of 99.95%.
+**Species.** Clearance (rat and human hepatocytes) and PPBR (human, rat, dog,
+mouse and guinea pig) mix species. A molecule measured in several species gives
+one row per species, and only repeats within a species are merged. The cleaned
+file has a column `species` and one 0/1 column per species (`species_rat`,
+`species_human`, ...), which the training stage gives to the models as extra
+input features, so that the measurements of one molecule in different species
+are different cases. A molecule keeps one `id` in all its rows, and the split
+assigns molecules, so all its rows go to the same subset. Anything that redraws
+data later (such as the pool-and-redraw of calibration and test molecules) must
+therefore move whole molecules, not rows. The report's `data_points` counts
+rows and `molecules` counts distinct molecules.
 
 **Enthalpy+Noise.** This dataset is built from the noise-free group-additivity
 enthalpies of McGill ([Zenodo record 7626488](https://doi.org/10.5281/zenodo.7626488)),
@@ -75,16 +89,16 @@ This dataset keeps the partition of Heid et al. and is not clustered in stage 2.
 
 Two datasets differ from the files commonly redistributed:
 
-- **PPBR**: the Therapeutics Data Commons file mixes five species. Only the
-  human assay is kept.
+- **PPBR**: the Therapeutics Data Commons file mixes five species and is
+  cleaned as described under *Species*.
 - **Clearance**: the Therapeutics Data Commons file merges a rat and a human
-  hepatocyte assay and stores censored values (`<3`, `>150`) as exact numbers.
-  This dataset is rebuilt from the rat assay in ChEMBL (CHEMBL3301371), keeping
-  only uncensored measurements.
+  hepatocyte assay without saying which row is which. This dataset is rebuilt
+  from the two assays in ChEMBL (CHEMBL3301371, rat, and CHEMBL3301372, human),
+  which gives the species of every row and the `<` and `>` flags.
 
 ### ChEMBL extract
 
-The Clearance source is an extract of ChEMBL release 37 kept in
+The Clearance source is an extract of ChEMBL release 37 (both assays) kept in
 [`data/external/`](data/external/README.md), so no run depends on ChEMBL being
 reachable. It is distributed under ChEMBL's CC BY-SA 3.0 license; see that
 folder's README for the license and the required attribution.
@@ -134,6 +148,39 @@ largest first, so the low-numbered subsets hold the largest clusters, and a
 cluster larger than a tenth of the dataset makes its subset larger than the
 others (this happens in FreeSolv). Which subsets serve for training,
 validation, calibration and testing is decided in a later stage.
+
+## Stage 3: training
+
+```bash
+uv sync --group train
+uv run uqbench train --dry-run                    # list the jobs
+uv run uqbench train delaney --repeats 0 --gpus 0,1,2,3
+uv run uqbench train --gpus 0,1,2,3,4,5,6         # everything; resumes where it stopped
+```
+
+Each dataset is trained in 5 repeats. In repeat *r* (counted from 0), subsets
+2*r* and 2*r*+1 are held back for calibration and testing (20%), subset
+(2*r*+2) mod 10 is the validation set that selects the best epoch (10%), and
+the other seven subsets are the training set (70%). Chemprop is given a file
+with only the training and validation molecules, so the held-back molecules
+cannot influence a model. Every subset is held back in exactly one repeat.
+
+For every dataset and repeat, 11 models are trained (see
+[`config/training.yaml`](config/training.yaml)): an ensemble of 5, MC dropout
+(rate 0.1), mean-variance estimation, evidential regression (regularization
+0.2), and quantile regression at alpha = 0.3173 (the interval of one standard
+deviation on each side), 0.1 and 0.05. Everything else is Chemprop's default
+(version 2.3.1, atom featurizer `V2`), with 100 epochs. Seeds are derived from
+the name of the model, so a rerun starts from the same state. Datasets that mix
+species give the species columns to the models as extra inputs.
+
+The trained models are kept in `runs/` (not under version control, about 1.3 MB
+each), next to the exact command, the seed, the versions of Chemprop and torch,
+the training log and the checksums of the model and of the training file. A
+finished job is never repeated, and
+[`data/reports/training_manifest.csv`](data/reports/training_manifest.csv) lists
+every model with its checksum. Training on a GPU is not reproducible bit for
+bit, so these files, and not a rerun, are the reference for the later stages.
 
 ## Dataset table of the manuscript
 

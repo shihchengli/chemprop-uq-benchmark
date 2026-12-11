@@ -29,6 +29,13 @@ def main(argv: list[str] | None = None) -> None:
         help="write nothing; recompute and compare with the files in data/splits",
     )
 
+    train = commands.add_parser("train", help="train the benchmark models with Chemprop and keep them")
+    train.add_argument("datasets", nargs="*", help="dataset names (default: all partitioned datasets)")
+    train.add_argument("--repeats", type=int, nargs="+", help="repeats to train (default: all)")
+    train.add_argument("--gpus", default="0", help="comma-separated GPU numbers (default: 0)")
+    train.add_argument("--per-gpu", type=int, default=1, help="jobs run at once on each GPU (default: 1)")
+    train.add_argument("--dry-run", action="store_true", help="list the jobs that would run and stop")
+
     table = commands.add_parser("table", help="update the dataset table of the manuscript from the cleaned data")
     table.add_argument("manuscript", type=Path, help="LaTeX file that contains the table")
     table.add_argument("--write", action="store_true", help="modify the file (default: only show the changes)")
@@ -55,6 +62,11 @@ def main(argv: list[str] | None = None) -> None:
         from .split import split_all
 
         sys.exit(0 if split_all(args.root, args.datasets, args.check) else 1)
+    elif args.command == "train":
+        from .train import train_all
+
+        done = train_all(args.root, args.datasets, args.repeats, args.gpus.split(","), args.per_gpu, args.dry_run)
+        sys.exit(0 if done else 1)
     elif args.command == "table":
         from .table import update_manuscript
 
