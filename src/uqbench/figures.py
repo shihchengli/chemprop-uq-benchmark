@@ -50,7 +50,7 @@ METHODS = {
 # file name -> list of panels: (title, dataset, target, unit of the target)
 CONFIDENCE_FIGURES = {
     "rmse_higher-N": [
-        ("QM9 Dipole", "qm9", "mu", "D"),
+        ("QM9 Dipole", "qm9_dipole", "mu", "D"),
         ("Enamine", "enamine", "score", "kcal/mol"),
     ],
 }
