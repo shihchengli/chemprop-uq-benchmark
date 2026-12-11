@@ -8,6 +8,7 @@ CONFIG_FILE = Path("config") / "datasets.yaml"
 RAW_DIR = Path("data") / "raw"
 PROCESSED_DIR = Path("data") / "processed"
 REPORT_FILE = Path("data") / "reports" / "cleanup_summary.csv"
+REPORT_DIR = Path("data") / "reports" / "cleanup"  # one file per dataset
 
 
 def load_config(root: Path) -> dict:

@@ -122,6 +122,14 @@ datasets:
       u298: u298
       h298: h298
       g298: g298
+  # QM9 dipole moment alone. The original study trained these models on the
+  # dipole moment only (its "QM9 Dipole" results) and, separately, on all 12
+  # targets at once (its co-training results, here `qm9`). Same molecules as
+  # `qm9`, so the partition is the same.
+  qm9_dipole:
+    source: qm9
+    smiles: smiles
+    targets: {mu: mu}
   enamine:
     source: enamine
     smiles: smiles

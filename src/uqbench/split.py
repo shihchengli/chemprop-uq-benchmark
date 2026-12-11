@@ -34,10 +34,12 @@ from rdkit.Chem import rdFingerprintGenerator
 
 from .clean import verify_processed
 from .config import load_config
+from .reports import read_rows, summary_has, write_if_changed, write_row, write_summary
 
 SPLITS_CONFIG = Path("config") / "splits.yaml"
 SPLITS_DIR = Path("data") / "splits"
 SPLIT_REPORT = Path("data") / "reports" / "split_summary.csv"
+SPLIT_REPORT_DIR = Path("data") / "reports" / "splits"  # one file per dataset
 
 
 def load_split_parameters(root: Path) -> dict:
@@ -134,15 +136,16 @@ def split_dataset(root: Path, name: str, parameters: dict) -> pd.DataFrame:
     return split_frame(molecules.drop_duplicates("id"), parameters)
 
 
-def split_all(root: Path, names: list[str] | None = None, check: bool = False) -> bool:
+def split_all(root: Path, names: list[str] | None = None, check: bool = False, summary: bool = True) -> bool:
     """Partition the named datasets (default: all).
 
-    Normally writes ``data/splits/<dataset>.csv`` and updates the summary
-    report. With ``check``, writes nothing and instead compares each computed
-    partition with the file already there and with its row of the summary
-    report; when no datasets are named, it also rejects files in
-    ``data/splits`` that belong to no dataset. Returns True unless a check
-    failed.
+    Normally writes ``data/splits/<dataset>.csv`` and each dataset's report
+    row (``data/reports/splits``), then assembles the summary report from
+    those rows unless ``summary`` is false. With ``check``, writes nothing and
+    instead compares each computed partition with the file already there,
+    with its recorded row and with the summary report; when no datasets are
+    named, it also rejects files in ``data/splits`` that belong to no dataset.
+    Returns True unless a check failed.
     """
     parameters = load_split_parameters(root)
     config = load_config(root)["datasets"]
@@ -151,41 +154,27 @@ def split_all(root: Path, names: list[str] | None = None, check: bool = False) -
     unsplit = sorted(set(names or []) - set(datasets))
     if unsplit:
         raise ValueError(f"not partitioned by this stage: {', '.join(unsplit)}")
-    rows, all_match = [], True
-    report_path = root / SPLIT_REPORT
-    if check:
-        recorded = {}
-        if report_path.exists():
-            recorded = {row["dataset"]: row for row in pd.read_csv(report_path).to_dict("records")}
-        if not names and (root / SPLITS_DIR).exists():
-            for stray in sorted({path.stem for path in (root / SPLITS_DIR).iterdir()} - set(datasets)):
-                print(f"{stray}: file in {SPLITS_DIR} belongs to no dataset")
-                all_match = False
-    names = names or datasets
-    for name in names:
+    all_match = True
+    recorded = read_rows(root, SPLIT_REPORT_DIR) if check else {}
+    if check and not names and (root / SPLITS_DIR).exists():
+        for stray in sorted({path.stem for path in (root / SPLITS_DIR).iterdir()} - set(datasets)):
+            print(f"{stray}: file in {SPLITS_DIR} belongs to no dataset")
+            all_match = False
+    for name in names or datasets:
         split = split_dataset(root, name, parameters)
         path = root / SPLITS_DIR / f"{name}.csv"
         content = split.to_csv(index=False, lineterminator="\n").encode()
         row = summarize(name, split, parameters) | {"sha256": hashlib.sha256(content).hexdigest()}
         if check:
             matches = path.exists() and path.read_bytes() == content and recorded.get(name) == row
+            matches = matches and summary_has(root, SPLIT_REPORT_DIR, SPLIT_REPORT, name)
             print(f"{name}: {'matches' if matches else 'DIFFERS FROM'} {path.relative_to(root)} and {SPLIT_REPORT}")
             all_match &= matches
             continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+        write_if_changed(path, content)
         print(f"{name}: {row['molecules']} molecules, {row['clusters']} clusters, "
               f"subsets of {row['smallest_subset']} to {row['largest_subset']}")
-        rows.append(row)
-    if check:
-        return all_match
-
-    report = pd.DataFrame(rows)
-    if report_path.exists():
-        previous = pd.read_csv(report_path)
-        report = pd.concat([previous[~previous["dataset"].isin(names)], report])
-    order = {name: position for position, name in enumerate(datasets)}
-    report = report.sort_values("dataset", key=lambda column: column.map(order))
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report.to_csv(report_path, index=False, lineterminator="\n")
-    return True
+        write_row(root, SPLIT_REPORT_DIR, row)
+    if not check and summary:
+        write_summary(root, SPLIT_REPORT_DIR, SPLIT_REPORT, datasets)
+    return all_match

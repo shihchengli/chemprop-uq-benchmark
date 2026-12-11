@@ -47,8 +47,9 @@ import numpy as np
 import pandas as pd
 from rdkit import Chem, RDLogger
 
-from .config import PROCESSED_DIR, REPORT_FILE, load_config, source_path
+from .config import PROCESSED_DIR, REPORT_DIR, REPORT_FILE, load_config, source_path
 from .download import sha256_of, verify
+from .reports import read_rows, summary_has, write_if_changed, write_row, write_summary
 
 ID_LENGTH = 16
 
@@ -214,61 +215,50 @@ def clean_dataset(root: Path, name: str, config: dict, write: bool = True) -> di
     frame, counts = clean_frame(read_source(path, spec), spec)
     content = frame.to_csv(index=False, lineterminator="\n").encode()
     if write:
-        output = root / PROCESSED_DIR / f"{name}.csv"
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(content)
+        write_if_changed(root / PROCESSED_DIR / f"{name}.csv", content)
     return {"dataset": name, **counts, "sha256": hashlib.sha256(content).hexdigest()}
 
 
 def recorded_rows(root: Path) -> dict[str, dict]:
-    """Return the rows of the committed summary report, by dataset."""
-    path = root / REPORT_FILE
-    if not path.exists():
-        return {}
-    return {row["dataset"]: row for row in pd.read_csv(path).to_dict("records")}
+    """Return the recorded report rows (``data/reports/cleanup``), by dataset."""
+    return read_rows(root, REPORT_DIR)
 
 
 def verify_processed(root: Path, name: str) -> Path:
     """Return the processed file of a dataset, after checking it against the report."""
     recorded = recorded_rows(root).get(name)
     if recorded is None:
-        raise RuntimeError(f"{name}: not in {REPORT_FILE}; run 'uqbench clean {name}' first")
+        raise RuntimeError(f"{name}: not in {REPORT_DIR}; run 'uqbench clean {name}' first")
     path = root / PROCESSED_DIR / f"{name}.csv"
     verify(path, recorded["sha256"])
     return path
 
 
-def clean_all(root: Path, names: list[str] | None = None, check: bool = False) -> bool:
-    """Clean the named datasets (default: all) and update the summary report.
+def clean_all(root: Path, names: list[str] | None = None, check: bool = False, summary: bool = True) -> bool:
+    """Clean the named datasets (default: all) and record their report rows.
 
-    With ``check``, write nothing: recompute each dataset and compare it with
-    its row of the summary report and with the processed file on disk. Returns
-    True unless a check failed.
+    Each dataset's row goes to its own file in ``data/reports/cleanup``; the
+    summary report is then assembled from those files, unless ``summary`` is
+    false (for datasets cleaned in parallel, which assemble it once at the
+    end). With ``check``, write nothing: recompute each dataset and compare it
+    with its recorded row, the summary report, and the processed file on disk.
+    Returns True unless a check failed.
     """
     config = load_config(root)
     names = names or list(config["datasets"])
     recorded = recorded_rows(root) if check else {}
-    rows, all_match = [], True
+    all_match = True
     for name in names:
         row = clean_dataset(root, name, config, write=not check)
         if check:
             output = root / PROCESSED_DIR / f"{name}.csv"
             matches = recorded.get(name) == row and output.exists() and sha256_of(output) == row["sha256"]
+            matches = matches and summary_has(root, REPORT_DIR, REPORT_FILE, name)
             print(f"{name}: {'matches' if matches else 'DIFFERS FROM'} {REPORT_FILE} and {output.relative_to(root)}")
             all_match &= matches
             continue
         print(f"{name}: {row['rows_raw']} rows -> {row['molecules']} molecules")
-        rows.append(row)
-    if check:
-        return all_match
-    report = pd.DataFrame(rows)
-
-    report_path = root / REPORT_FILE
-    if report_path.exists():
-        previous = pd.read_csv(report_path)
-        report = pd.concat([previous[~previous["dataset"].isin(names)], report])
-    order = {name: position for position, name in enumerate(config["datasets"])}
-    report = report.sort_values("dataset", key=lambda column: column.map(order))
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report.to_csv(report_path, index=False, lineterminator="\n")
-    return True
+        write_row(root, REPORT_DIR, row)
+    if not check and summary:
+        write_summary(root, REPORT_DIR, REPORT_FILE, list(config["datasets"]))
+    return all_match

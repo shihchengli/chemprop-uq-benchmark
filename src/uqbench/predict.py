@@ -56,6 +56,7 @@ from .train import MODEL_FILE, RUNS_DIR, Job, job_state, list_jobs, load_trainin
 
 PREDICTIONS_DIR = Path("predictions")
 MANIFEST = Path("data/reports/prediction_manifest.csv")
+FORMAT = 2  # raised when the content of the prediction files changes
 
 
 def held_back_frame(root: Path, dataset: str, repeat: int) -> pd.DataFrame:
@@ -90,7 +91,7 @@ def fold_plan(root: Path, dataset: str, repeat: int) -> dict:
     return {
         "dataset": dataset,
         "repeat": repeat,
-        "format": 2,  # raised when the content of the prediction files changes
+        "format": FORMAT,
         "dropout_samples": load_training(root)["prediction"]["dropout_samples"],
         "held_back_sha256": sha256_of(root / RUNS_DIR / dataset / f"repeat_{repeat}" / "held_back.csv"),
         "processed_sha256": sha256_of(root / "data" / "processed" / f"{dataset}.csv"),
@@ -243,6 +244,23 @@ def write_manifest(root: Path) -> pd.DataFrame:
     path.parent.mkdir(parents=True, exist_ok=True)
     manifest.to_csv(path, index=False, lineterminator="\n")
     return manifest
+
+
+def predict_job(root: Path, dataset: str, repeat: int) -> bool:
+    """Predict one repeat on a free GPU slot (see :mod:`uqbench.gpu`). Return whether it is done."""
+    from .gpu import ONE_THREAD, gpu_slot
+
+    state = fold_state(root, dataset, repeat)
+    if state == "untrained":
+        print(f"{dataset} repeat {repeat}: models missing or stale; train them first")
+        return False
+    if state == "pending":
+        with gpu_slot(root) as gpu:
+            command = [sys.executable, "-m", "uqbench.predict", str(root), dataset, str(repeat)]
+            environment = os.environ | {"CUDA_VISIBLE_DEVICES": gpu} | ONE_THREAD
+            if subprocess.run(command, env=environment).returncode != 0:
+                return False
+    return fold_state(root, dataset, repeat) == "done"
 
 
 def predict_all(

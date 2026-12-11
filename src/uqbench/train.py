@@ -41,7 +41,9 @@ import yaml
 from .clean import species_columns, verify_processed
 from .config import load_config
 from .download import sha256_of, verify
-from .split import SPLIT_REPORT, SPLITS_DIR, load_split_parameters
+from .gpu import ONE_THREAD, gpu_slot
+from .reports import read_rows
+from .split import SPLIT_REPORT_DIR, SPLITS_DIR, load_split_parameters
 
 TRAINING_CONFIG = Path("config") / "training.yaml"
 RUNS_DIR = Path("runs")
@@ -129,9 +131,9 @@ def fold_frame(molecules: pd.DataFrame, split: pd.DataFrame, repeat: int, n_subs
 
 def write_fold(root: Path, dataset: str, repeat: int) -> Path:
     """Write the fold file of a dataset and repeat, after verifying its inputs."""
-    recorded = pd.read_csv(root / SPLIT_REPORT).set_index("dataset")["sha256"]
+    recorded = read_rows(root, SPLIT_REPORT_DIR)
     split_path = root / SPLITS_DIR / f"{dataset}.csv"
-    verify(split_path, recorded[dataset])
+    verify(split_path, recorded[dataset]["sha256"])
     fold = fold_frame(
         pd.read_csv(verify_processed(root, dataset)),
         pd.read_csv(split_path),
@@ -240,10 +242,7 @@ def run_job(root: Path, job: Job, gpu: str) -> str:
     output.mkdir(parents=True)
     started = time.time()
     with open(output / "train.log", "w") as log:
-        # One thread per job: by default every job starts a thread per CPU core,
-        # which overloads the machine when many jobs run at once.
-        threads = {name: "1" for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")}
-        environment = os.environ | {"CUDA_VISIBLE_DEVICES": gpu} | threads
+        environment = os.environ | {"CUDA_VISIBLE_DEVICES": gpu} | ONE_THREAD
         # The recorded command has paths relative to the root, so it runs from there.
         status = subprocess.run(
             plan["command"], stdout=log, stderr=subprocess.STDOUT, env=environment, cwd=root
@@ -274,6 +273,35 @@ def run_job(root: Path, job: Job, gpu: str) -> str:
     }
     record.write_text(json.dumps(plan | extra, indent=2) + "\n")
     return "done"
+
+
+def find_job(root: Path, dataset: str, repeat: int, model: str) -> Job:
+    """Return the job of a dataset, repeat and model name."""
+    jobs = {job.model: job for job in list_jobs(root, [dataset], [repeat])}
+    if model not in jobs:
+        raise ValueError(f"no model '{model}'; the models are: {', '.join(jobs)}")
+    return jobs[model]
+
+
+def train_job(root: Path, dataset: str, repeat: int, model: str) -> bool:
+    """Train one model on a free GPU slot (see :mod:`uqbench.gpu`). Return whether it is done.
+
+    The fold file must exist (``uqbench fold``). A finished job that matches
+    the present configuration is left as it is; a stale one is refused.
+    """
+    job = find_job(root, dataset, repeat, model)
+    state = job_state(root, job)
+    if state == "stale":
+        print(f"{job.name}: finished with another configuration or fold; remove {RUNS_DIR / job.name} to retrain")
+        return False
+    if state == "pending":
+        with gpu_slot(root) as gpu:
+            started = time.time()
+            result = run_job(root, job, gpu)
+            print(f"{job.name}: {result} (GPU {gpu}, {time.time() - started:.0f} s)", flush=True)
+        return result == "done"
+    print(f"{job.name}: already done")
+    return True
 
 
 def write_manifest(root: Path) -> pd.DataFrame:

@@ -128,9 +128,11 @@ are in [`config/splits.yaml`](config/splits.yaml).
 
 No random numbers are involved, and molecules are always processed in order of
 their id, so the partition is fully determined by the cleaned dataset. The
-assignment files in [`data/splits/`](data/splits) (columns `id`, `cluster`,
-`subset`, `nearest_other_subset`) are kept in the repository as the reference, and `split --check`
-confirms that a given installation reproduces them and the summary report.
+assignment files in `data/splits/` (columns `id`, `cluster`, `subset`,
+`nearest_other_subset`) are generated and not kept in the repository; their
+checksums are, in [`data/reports/splits/`](data/reports/splits), and
+`split --check` confirms that a given installation reproduces them and the
+summary report.
 [`data/reports/split_summary.csv`](data/reports/split_summary.csv) lists the
 number of clusters and the subset sizes of every dataset.
 

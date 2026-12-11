@@ -1,0 +1,2 @@
+dataset,rows_raw,rows_after_filters,rows_with_target,rows_unusable_smiles,molecules_repeated,rows_merged_away,data_points,molecules,molecules_multi_fragment,sha256
+qm9_dipole,133885,133885,133885,0,87,87,133798,133798,0,4403154c1384d23b0cea44e09b1f863a1608965e6819bf86cfe43aca49445b03

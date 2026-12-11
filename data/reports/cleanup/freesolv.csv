@@ -1,0 +1,2 @@
+dataset,rows_raw,rows_after_filters,rows_with_target,rows_unusable_smiles,molecules_repeated,rows_merged_away,data_points,molecules,molecules_multi_fragment,sha256
+freesolv,642,642,642,0,0,0,642,642,0,b162835c7415c2bc54c3bf4ae2dbca1ed773e4ca959dcc991ce17a87d35e2301

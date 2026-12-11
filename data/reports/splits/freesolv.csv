@@ -1,0 +1,2 @@
+dataset,molecules,clusters,single_molecule_clusters,largest_cluster,smallest_subset,largest_subset,median_nearest_other_subset,near_other_subset_0.35,near_other_subset_0.7,sha256
+freesolv,642,190,99,80,62,80,0.444444,452,32,035cb01174b896926b4004afc46b9b11b845cf057872789fb4b9c45248ac593a

@@ -1,0 +1,2 @@
+dataset,molecules,clusters,single_molecule_clusters,largest_cluster,smallest_subset,largest_subset,median_nearest_other_subset,near_other_subset_0.35,near_other_subset_0.7,sha256
+rppb,168,120,96,9,16,17,0.264259,9,0,477466c695b3263fedf7a161af121217a3dfcc357b451d5d6340d3d5a7a11580

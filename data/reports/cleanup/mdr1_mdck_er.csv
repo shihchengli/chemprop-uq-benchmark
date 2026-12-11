@@ -1,0 +1,2 @@
+dataset,rows_raw,rows_after_filters,rows_with_target,rows_unusable_smiles,molecules_repeated,rows_merged_away,data_points,molecules,molecules_multi_fragment,sha256
+mdr1_mdck_er,3521,3521,2642,0,0,0,2642,2642,3,ef02a34b9e0e3f64ceb42cb547f8fac989e1aedc09059d905195ed2dc35a8029

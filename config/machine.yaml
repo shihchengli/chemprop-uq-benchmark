@@ -1,0 +1,8 @@
+# The GPUs of this machine that the workflow may use. Edit for another machine.
+#
+# Every training or prediction job takes one slot: one of `jobs_per_gpu` places
+# on one of the `gpus`. Snakemake runs at most `gpu_slots` such jobs at once
+# (profiles/default/config.yaml); keep that number equal to the number of
+# slots here. If it is larger, the extra jobs wait for a free slot.
+gpus: [0, 1, 2, 3, 4, 5, 6]
+jobs_per_gpu: 4

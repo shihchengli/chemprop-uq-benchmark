@@ -6,6 +6,10 @@ __pycache__/
 # Downloaded and generated data. Sources are pinned in config/datasets.yaml.
 data/raw/
 data/processed/
+data/splits/
 runs/
 predictions/
 results/
+
+# Records Snakemake keeps of what it ran.
+.snakemake/

@@ -1,0 +1,2 @@
+dataset,molecules,clusters,single_molecule_clusters,largest_cluster,smallest_subset,largest_subset,median_nearest_other_subset,near_other_subset_0.35,near_other_subset_0.7,sha256
+qm9,133798,7917,1411,1043,13379,13380,0.592593,133479,9849,d331c5d96bd34c68290a495272b2c0f85dcbb8a335388beedb4fdba15791fcac

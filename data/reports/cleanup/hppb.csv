@@ -1,0 +1,2 @@
+dataset,rows_raw,rows_after_filters,rows_with_target,rows_unusable_smiles,molecules_repeated,rows_merged_away,data_points,molecules,molecules_multi_fragment,sha256
+hppb,3521,3521,194,0,0,0,194,194,1,5530dabb32811574000c020599de91960cd2a16a160bb6a88f8a2f6d8a9410e4

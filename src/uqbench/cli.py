@@ -21,6 +21,12 @@ def main(argv: list[str] | None = None) -> None:
         help="write nothing; recompute and compare with the summary report and data/processed",
     )
 
+    clean.add_argument(
+        "--no-summary",
+        action="store_true",
+        help="record the datasets' own report rows only; 'uqbench summary' assembles the summary reports",
+    )
+
     split = commands.add_parser("split", help="partition cleaned datasets into cluster-disjoint subsets")
     split.add_argument("datasets", nargs="*", help="dataset names (default: all)")
     split.add_argument(
@@ -28,6 +34,13 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="write nothing; recompute and compare with the files in data/splits",
     )
+    split.add_argument(
+        "--no-summary",
+        action="store_true",
+        help="record the datasets' own report rows only; 'uqbench summary' assembles the summary reports",
+    )
+
+    commands.add_parser("summary", help="assemble the summary reports from the per-dataset report files")
 
     train = commands.add_parser("train", help="train the benchmark models with Chemprop and keep them")
     train.add_argument("datasets", nargs="*", help="dataset names (default: all partitioned datasets)")
@@ -35,6 +48,21 @@ def main(argv: list[str] | None = None) -> None:
     train.add_argument("--gpus", default="0", help="comma-separated GPU numbers (default: 0)")
     train.add_argument("--per-gpu", type=int, default=1, help="jobs run at once on each GPU (default: 1)")
     train.add_argument("--dry-run", action="store_true", help="list the jobs that would run and stop")
+
+    fold = commands.add_parser("fold", help="write the training and validation molecules of one repeat of a dataset")
+    fold.add_argument("dataset")
+    fold.add_argument("repeat", type=int)
+
+    train_job = commands.add_parser("train-job", help="train one model on a free GPU slot (config/machine.yaml)")
+    train_job.add_argument("dataset")
+    train_job.add_argument("repeat", type=int)
+    train_job.add_argument("model", help="model name, e.g. ensemble_3, mve, quantile_0.1")
+
+    predict_job = commands.add_parser("predict-job", help="predict one repeat of a dataset on a free GPU slot")
+    predict_job.add_argument("dataset")
+    predict_job.add_argument("repeat", type=int)
+
+    commands.add_parser("manifests", help="list the finished models and prediction files in data/reports")
 
     predict = commands.add_parser("predict", help="predict the held-back molecules with the trained models")
     predict.add_argument("datasets", nargs="*", help="dataset names (default: all partitioned datasets)")
@@ -46,6 +74,9 @@ def main(argv: list[str] | None = None) -> None:
     metrics = commands.add_parser("metrics", help="calibrate and evaluate the uncertainties on the held-back molecules")
     metrics.add_argument("datasets", nargs="*", help="dataset names (default: all partitioned datasets)")
     metrics.add_argument("--workers", type=int, default=8, help="processes to use (default: 8)")
+
+    figures = commands.add_parser("figures", help="draw the figures of the manuscript from the prediction files")
+    figures.add_argument("names", nargs="*", help="figure names (default: all)")
 
     table = commands.add_parser("table", help="update the dataset table of the manuscript from the cleaned data")
     table.add_argument("manuscript", type=Path, help="LaTeX file that contains the table")
@@ -68,16 +99,37 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "clean":
         from .clean import clean_all
 
-        sys.exit(0 if clean_all(args.root, args.datasets, args.check) else 1)
+        sys.exit(0 if clean_all(args.root, args.datasets, args.check, not args.no_summary) else 1)
     elif args.command == "split":
         from .split import split_all
 
-        sys.exit(0 if split_all(args.root, args.datasets, args.check) else 1)
+        sys.exit(0 if split_all(args.root, args.datasets, args.check, not args.no_summary) else 1)
+    elif args.command == "summary":
+        from .reports import write_summaries
+
+        write_summaries(args.root)
     elif args.command == "train":
         from .train import train_all
 
         done = train_all(args.root, args.datasets, args.repeats, args.gpus.split(","), args.per_gpu, args.dry_run)
         sys.exit(0 if done else 1)
+    elif args.command == "fold":
+        from .train import write_fold
+
+        print(write_fold(args.root, args.dataset, args.repeat).relative_to(args.root))
+    elif args.command == "train-job":
+        from .train import train_job
+
+        sys.exit(0 if train_job(args.root, args.dataset, args.repeat, args.model) else 1)
+    elif args.command == "predict-job":
+        from .predict import predict_job
+
+        sys.exit(0 if predict_job(args.root, args.dataset, args.repeat) else 1)
+    elif args.command == "manifests":
+        from . import predict, train
+
+        print(f"{len(train.write_manifest(args.root))} models in {train.MANIFEST}")
+        print(f"{len(predict.write_manifest(args.root))} prediction files in {predict.MANIFEST}")
     elif args.command == "predict":
         from .predict import predict_all
 
@@ -87,6 +139,10 @@ def main(argv: list[str] | None = None) -> None:
         from .metrics import metrics_all
 
         sys.exit(0 if metrics_all(args.root, args.datasets, args.workers) else 1)
+    elif args.command == "figures":
+        from .figures import figures_all
+
+        sys.exit(0 if figures_all(args.root, args.names) else 1)
     elif args.command == "table":
         from .table import update_manuscript
 

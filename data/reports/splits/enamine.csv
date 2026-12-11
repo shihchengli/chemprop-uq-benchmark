@@ -1,0 +1,2 @@
+dataset,molecules,clusters,single_molecule_clusters,largest_cluster,smallest_subset,largest_subset,median_nearest_other_subset,near_other_subset_0.35,near_other_subset_0.7,sha256
+enamine,49699,4127,665,630,4969,4970,0.602941,49150,6181,86cb3c94b0d6e96039d4ba66b80cd8cc92566293e6b772d691a36b53cbef45a9

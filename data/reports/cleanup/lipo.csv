@@ -1,0 +1,2 @@
+dataset,rows_raw,rows_after_filters,rows_with_target,rows_unusable_smiles,molecules_repeated,rows_merged_away,data_points,molecules,molecules_multi_fragment,sha256
+lipo,4200,4200,4200,0,0,0,4200,4200,1,d4984ccb899c7db160c8067f8ad1b42c2bfa9fe35c7b94172932c40e74402cfb

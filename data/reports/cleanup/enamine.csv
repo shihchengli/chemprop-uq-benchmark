@@ -1,0 +1,2 @@
+dataset,rows_raw,rows_after_filters,rows_with_target,rows_unusable_smiles,molecules_repeated,rows_merged_away,data_points,molecules,molecules_multi_fragment,sha256
+enamine,49706,49706,49706,0,7,7,49699,49699,0,4e555fbc75f29b66dd2f985c494a0c8f7a0e2e0c971bf028cffdd241cc066a9b
