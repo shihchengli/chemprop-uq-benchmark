@@ -1,13 +1,13 @@
 import pandas as pd
 import pytest
 
-from uqbench.train import Job, chemprop_command, fold_frame, model_variants, subset_roles
+from uqbench.train import Job, chemprop_command, fold_frame, loss_settings, model_variants, subset_roles
 
 TRAINING = {
     "methods": {
         "ensemble": {"task": "regression", "members": 2},
         "dropout": {"task": "regression", "options": {"dropout": 0.1}},
-        "quantile": {"task": "regression-quantile", "alphas": [0.3173, 0.1]},
+        "quantile": {"task": "regression-quantile", "options": {"loss-function": "quantile"}, "alphas": [0.3173, 0.1]},
     }
 }
 
@@ -43,8 +43,8 @@ def test_model_variants():
         ("ensemble_0", {}),
         ("ensemble_1", {}),
         ("dropout", {"dropout": 0.1}),
-        ("quantile_0.3173", {"alpha": 0.3173}),
-        ("quantile_0.1", {"alpha": 0.1}),
+        ("quantile_0.3173", {"loss-function": "quantile", "alpha": 0.3173}),
+        ("quantile_0.1", {"loss-function": "quantile", "alpha": 0.1}),
     ]
 
 
@@ -70,3 +70,30 @@ def test_command(tmp_path):
         chemprop_command(job, tmp_path / "fold.csv", ["y"], tmp_path / "out", ["species_rat", "species_human"])
     )
     assert "--descriptors-columns species_rat species_human --no-descriptor-scaling" in with_species
+
+
+def test_loss_settings_are_read_from_the_log():
+    log = "Using class default: QuantileLoss(alpha=0.1)\n... QuantileLoss(task_weights=[[1.0]], alpha=0.3173)"
+    assert loss_settings(log) == {"alpha": 0.3173}
+    assert loss_settings("EvidentialLoss(task_weights=[[1.0]], v_kl=0.2, eps=1e-08)") == {"v-kl": 0.2}
+    assert loss_settings("MSE(task_weights=[[1.0]])") == {}
+
+
+def test_configured_quantile_and_evidential_models_name_their_loss():
+    from pathlib import Path
+
+    from uqbench.train import load_training
+
+    variants = {name: options for name, _, options in model_variants(load_training(Path(__file__).parents[1]))}
+    for name, options in variants.items():
+        if "alpha" in options or "v-kl" in options:
+            assert "loss-function" in options, name  # Chemprop ignores alpha and v-kl otherwise
+    assert {name for name in variants if name.startswith("quantile")} == {"quantile_0.3173", "quantile_0.1", "quantile_0.05"}
+
+
+def test_number_of_targets_is_read_from_the_log():
+    from uqbench.train import n_targets_in_log
+
+    assert n_targets_in_log("INFO - Train data: mean = [-2.869] | std = [2.02]") == 1
+    assert n_targets_in_log("Train data: mean = [  2.122125   299.56565742] | std = [ 1.36 11.94]") == 2
+    assert n_targets_in_log("nothing") is None

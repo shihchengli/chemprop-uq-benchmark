@@ -176,11 +176,21 @@ species give the species columns to the models as extra inputs.
 
 The trained models are kept in `runs/` (not under version control, about 1.3 MB
 each), next to the exact command, the seed, the versions of Chemprop and torch,
-the training log and the checksums of the model and of the training file. A
-finished job is never repeated, and
+the training log and the checksums of the model and of the training file. Each
+repeat also has the training file given to Chemprop (`fold.csv`) and the list
+of held-back molecules (`held_back.csv`). A finished job is never repeated. If
+the configuration or the data change afterwards, the finished jobs that no
+longer match are reported and nothing is trained until they are removed.
+
+Chemprop applies `--alpha` and `--v-kl` only when `--loss-function` is given
+too, and takes every unnamed column as a target, without saying so. The
+training stage names both explicitly and, after each training, checks in
+Chemprop's log the values the loss really had and the number of targets.
+
 [`data/reports/training_manifest.csv`](data/reports/training_manifest.csv) lists
-every model with its checksum. Training on a GPU is not reproducible bit for
-bit, so these files, and not a rerun, are the reference for the later stages.
+every model with its task, alpha, extra input columns and checksum. Training on
+a GPU is not reproducible bit for bit, so these files, and not a rerun, are the
+reference for the later stages.
 
 ## Dataset table of the manuscript
 

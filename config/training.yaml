@@ -18,7 +18,11 @@ epochs: 100
 chemprop_options: {}
 
 # One entry per kind of model. `task` is Chemprop's task type and `options`
-# are further `chemprop train` options. `members` trains that many models that
+# are further `chemprop train` options. Chemprop applies `alpha` and `v-kl`
+# only when the loss function is named explicitly; without `loss-function` it
+# silently uses the defaults of the loss (alpha 0.1, v-kl 0.2). After each
+# training, the values the loss really had are read from Chemprop's log and
+# compared with the ones asked for. `members` trains that many models that
 # differ only in their random seed; `alphas` trains one model per value, as
 # Chemprop's `--alpha` (the two quantiles are alpha/2 and 1 - alpha/2).
 methods:
@@ -32,9 +36,10 @@ methods:
     task: regression-mve
   evidential:
     task: regression-evidential
-    options: {v-kl: 0.2}   # evidential regularization; Chemprop's command line defaults to 0
+    options: {loss-function: evidential, v-kl: 0.2}   # v-kl: evidential regularization
   quantile:
     task: regression-quantile
+    options: {loss-function: quantile}
     # 0.3173: the interval of one standard deviation on each side (68.27%),
     # used when quantile intervals are compared with standard deviations.
     # 0.1 and 0.05: 90% and 95% intervals, reported as intervals.

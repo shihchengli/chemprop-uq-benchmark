@@ -28,7 +28,7 @@ def root(tmp_path):
         "datasets": {"example": {"source": "example", "smiles": "SMILES", "targets": {"y": "value"}}},
     }
     (tmp_path / "config" / "datasets.yaml").write_text(yaml.safe_dump(config))
-    parameters = {"n_subsets": 2, "similarity_report": [0.35, 0.7], "cutoff": 0.65, "fingerprint": {"radius": 2, "n_bits": 2048}}
+    parameters = {"n_subsets": 10, "similarity_report": [0.35, 0.7], "cutoff": 0.65, "fingerprint": {"radius": 2, "n_bits": 2048}}
     (tmp_path / "config" / "splits.yaml").write_text(yaml.safe_dump(parameters))
     return tmp_path
 
@@ -108,3 +108,34 @@ def test_split_check_detects_a_changed_summary(root):
     summary["clusters"] += 1
     summary.to_csv(report, index=False, lineterminator="\n")
     assert not split_all(root, check=True)
+
+
+def test_finished_jobs_are_done_until_their_plan_changes(root, monkeypatch):
+    import json
+
+    from uqbench import train
+
+    clean_all(root)
+    split_all(root)
+    (root / "config" / "training.yaml").write_text(
+        yaml.safe_dump({"repeats": 1, "epochs": 3, "methods": {"mve": {"task": "regression-mve"}}})
+    )
+    (job,) = train.list_jobs(root)
+    train.write_fold(root, "example", 0)
+    assert train.job_state(root, job) == "pending"
+    held_back = pd.read_csv(root / "runs" / "example" / "repeat_0" / "held_back.csv")["id"]
+    fold = pd.read_csv(root / "runs" / "example" / "repeat_0" / "fold.csv")
+    assert not set(held_back) & set(fold["id"]) and len(held_back) + len(fold) == 5
+
+    output = root / "runs" / job.name
+    output.mkdir(parents=True)
+    (output / "job.json").write_text(json.dumps(train.job_plan(root, job) | {"model_sha256": "0"}))
+    assert train.job_state(root, job) == "done"
+
+    (root / "config" / "training.yaml").write_text(
+        yaml.safe_dump({"repeats": 1, "epochs": 4, "methods": {"mve": {"task": "regression-mve"}}})
+    )
+    (changed,) = train.list_jobs(root)
+    assert train.job_state(root, changed) == "stale"
+    monkeypatch.setattr(train, "run_job", lambda *args: pytest.fail("nothing may be trained while jobs are stale"))
+    assert not train.train_all(root)

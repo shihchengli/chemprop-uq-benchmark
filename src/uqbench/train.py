@@ -9,7 +9,10 @@ One job trains one model: a dataset, a repeat and a model name. Each job
 3. records what was done in ``job.json`` next to the saved model.
 
 Jobs that already have a ``job.json`` are skipped, so an interrupted run can be
-restarted with the same command. Jobs run in parallel, a fixed number per GPU.
+restarted with the same command. A finished job whose record no longer matches
+the present configuration or data (its command or its fold file changed) is
+stale: it is reported and nothing is trained until it has been removed. Jobs
+run in parallel, a fixed number per GPU.
 
 A dataset that mixes species gives the model its 0/1 species columns as extra
 input features (``--descriptors-columns``), switching off Chemprop's scaling
@@ -23,6 +26,8 @@ import hashlib
 import json
 import os
 import queue
+import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -133,8 +138,19 @@ def write_fold(root: Path, dataset: str, repeat: int) -> Path:
     )
     path = root / RUNS_DIR / dataset / f"repeat_{repeat}" / "fold.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
-    fold.to_csv(path, index=False, lineterminator="\n")
+    held_back = sorted(set(pd.read_csv(split_path)["id"]) - set(fold["id"]))
+    _write_if_changed(path, fold.to_csv(index=False, lineterminator="\n"))
+    _write_if_changed(path.with_name("held_back.csv"), "id\n" + "".join(f"{name}\n" for name in held_back))
     return path
+
+
+def _write_if_changed(path: Path, text: str) -> None:
+    """Write a file in one step, and only if its content would change."""
+    if path.exists() and path.read_text() == text:
+        return
+    partial = path.with_name(f"{path.name}.{os.getpid()}.part")
+    partial.write_text(text)
+    partial.replace(path)
 
 
 def chemprop_command(
@@ -164,74 +180,126 @@ def chemprop_command(
     return command
 
 
+def job_plan(root: Path, job: Job) -> dict:
+    """Return what defines a job: its command (paths relative to the root) and its inputs.
+
+    The fold file must exist. Two jobs with the same plan train the same model
+    from the same data, up to the randomness of the GPU.
+    """
+    fold = root / RUNS_DIR / job.dataset / f"repeat_{job.repeat}" / "fold.csv"
+    spec = load_config(root)["datasets"][job.dataset]
+    features = species_columns(spec)
+    command = chemprop_command(job, fold, list(spec["targets"]), root / RUNS_DIR / job.name, features)
+    return {
+        "job": job.name,
+        "task": job.task,
+        "seed": job.seed,
+        "options": dict(job.options),
+        "targets": list(spec["targets"]),
+        "descriptors": features,  # extra input columns, in the order the model takes them
+        "command": [str(Path(part).relative_to(root)) if part.startswith(str(root)) else part for part in command],
+        "fold_sha256": sha256_of(fold),
+    }
+
+
+def job_state(root: Path, job: Job) -> str:
+    """Return ``pending``, ``done`` or ``stale`` (finished with another command or fold)."""
+    record = root / RUNS_DIR / job.name / "job.json"
+    if not record.exists():
+        return "pending"
+    saved = json.loads(record.read_text())
+    plan = job_plan(root, job)
+    return "done" if all(saved.get(key) == value for key, value in plan.items()) else "stale"
+
+
+def loss_settings(log: str) -> dict[str, float]:
+    """Read from Chemprop's log the alpha or v_kl that the loss function really had."""
+    found = re.findall(r"(?:QuantileLoss|EvidentialLoss)\([^)]*?\b(alpha|v_kl)=([0-9.eE+-]+)", log)
+    return {name.replace("_", "-"): float(value) for name, value in found}
+
+
+def n_targets_in_log(log: str) -> int | None:
+    """Read from Chemprop's log how many targets the model was trained on."""
+    found = re.search(r"Train data: mean = \[([^\]]*)\]", log)
+    return len(found.group(1).split()) if found else None
+
+
 def run_job(root: Path, job: Job, gpu: str) -> str:
     """Train one model on one GPU. Return ``done``, ``skipped`` or ``FAILED``."""
     output = root / RUNS_DIR / job.name
     record = output / "job.json"
     if record.exists():
         return "skipped"
-    fold = root / RUNS_DIR / job.dataset / f"repeat_{job.repeat}" / "fold.csv"
-    spec = load_config(root)["datasets"][job.dataset]
-    command = chemprop_command(job, fold, list(spec["targets"]), output, species_columns(spec))
-    output.mkdir(parents=True, exist_ok=True)
+    plan = job_plan(root, job)
+    shutil.rmtree(output, ignore_errors=True)  # leftovers of an interrupted run
+    output.mkdir(parents=True)
     started = time.time()
     with open(output / "train.log", "w") as log:
         environment = os.environ | {"CUDA_VISIBLE_DEVICES": gpu}
-        status = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env=environment).returncode
+        # The recorded command has paths relative to the root, so it runs from there.
+        status = subprocess.run(
+            plan["command"], stdout=log, stderr=subprocess.STDOUT, env=environment, cwd=root
+        ).returncode
     model = output / MODEL_FILE
     if status != 0 or not model.exists():
         return "FAILED"
+    # Chemprop ignores some options unless others are given; check what it used.
+    text = (output / "train.log").read_text()
+    if n_targets_in_log(text) != len(plan["targets"]):
+        # Without explicit target columns, Chemprop also takes the extra input
+        # columns as targets (chemprop issue 1438).
+        (output / "train.log").open("a").write(f"\nuqbench: expected {len(plan['targets'])} targets\n")
+        return "FAILED"
+    used = loss_settings(text)
+    for name in ("alpha", "v-kl"):
+        if name in plan["options"] and used.get(name) != float(plan["options"][name]):
+            (output / "train.log").open("a").write(f"\nuqbench: asked for {name} {plan['options'][name]}, got {used}\n")
+            return "FAILED"
     from importlib.metadata import version
 
-    record.write_text(
-        json.dumps(
-            {
-                "job": job.name,
-                "task": job.task,
-                "seed": job.seed,
-                "command": [str(Path(part).relative_to(root)) if part.startswith(str(root)) else part for part in command],
-                "chemprop": version("chemprop"),
-                "torch": version("torch"),
-                "fold_sha256": sha256_of(fold),
-                "model": str(MODEL_FILE),
-                "model_sha256": sha256_of(model),
-                "seconds": round(time.time() - started),
-            },
-            indent=2,
-        )
-        + "\n"
-    )
+    extra = {
+        "chemprop": version("chemprop"),
+        "torch": version("torch"),
+        "model": str(MODEL_FILE),
+        "model_sha256": sha256_of(model),
+        "seconds": round(time.time() - started),
+    }
+    record.write_text(json.dumps(plan | extra, indent=2) + "\n")
     return "done"
 
 
 def write_manifest(root: Path) -> pd.DataFrame:
-    """List every finished job in ``data/reports/training_manifest.csv``."""
+    """List the finished jobs of the present configuration in ``data/reports/training_manifest.csv``.
+
+    Models of jobs that are stale or no longer in the configuration are left out.
+    """
     rows = []
-    for record in sorted((root / RUNS_DIR).glob("*/repeat_*/*/job.json")):
-        job = json.loads(record.read_text())
-        dataset, repeat, model = job["job"].split("/")
+    for job in list_jobs(root):
+        fold = root / RUNS_DIR / job.dataset / f"repeat_{job.repeat}" / "fold.csv"
+        if not fold.exists() or job_state(root, job) != "done":
+            continue
+        saved = json.loads((root / RUNS_DIR / job.name / "job.json").read_text())
         rows.append(
             {
-                "dataset": dataset,
-                "repeat": int(repeat.removeprefix("repeat_")),
-                "model": model,
-                "seed": job["seed"],
-                "chemprop": job["chemprop"],
-                "torch": job["torch"],
-                "seconds": job["seconds"],
-                "fold_sha256": job["fold_sha256"],
-                "model_sha256": job["model_sha256"],
+                "dataset": job.dataset,
+                "repeat": job.repeat,
+                "model": job.model,
+                "task": job.task,
+                "alpha": saved["options"].get("alpha", ""),
+                "descriptors": " ".join(saved["descriptors"]),
+                "seed": saved["seed"],
+                "chemprop": saved["chemprop"],
+                "torch": saved["torch"],
+                "fold_sha256": saved["fold_sha256"],
+                "model_sha256": saved["model_sha256"],
             }
         )
-    order = {name: position for position, name in enumerate(load_config(root)["datasets"])}
-    manifest = pd.DataFrame(rows)
-    if len(manifest):
-        manifest = manifest.sort_values(
-            ["dataset", "repeat", "model"], key=lambda column: column.map(order) if column.name == "dataset" else column
-        )
-        path = root / MANIFEST
-        path.parent.mkdir(parents=True, exist_ok=True)
-        manifest.to_csv(path, index=False, lineterminator="\n")
+    columns = ["dataset", "repeat", "model", "task", "alpha", "descriptors", "seed", "chemprop", "torch",
+               "fold_sha256", "model_sha256"]  # fmt: skip
+    manifest = pd.DataFrame(rows, columns=columns)
+    path = root / MANIFEST
+    path.parent.mkdir(parents=True, exist_ok=True)
+    manifest.to_csv(path, index=False, lineterminator="\n")
     return manifest
 
 
@@ -245,14 +313,21 @@ def train_all(
 ) -> bool:
     """Train every job of the named datasets and repeats. Return True if none failed."""
     jobs = list_jobs(root, datasets, repeats)
-    pending = [job for job in jobs if not (root / RUNS_DIR / job.name / "job.json").exists()]
-    print(f"{len(jobs)} jobs, {len(jobs) - len(pending)} already done, {len(pending)} to run")
+    for dataset, repeat in sorted({(job.dataset, job.repeat) for job in jobs}):
+        write_fold(root, dataset, repeat)
+    states = {job: job_state(root, job) for job in jobs}
+    pending = [job for job in jobs if states[job] == "pending"]
+    stale = [job for job in jobs if states[job] == "stale"]
+    print(f"{len(jobs)} jobs, {len(jobs) - len(pending) - len(stale)} already done, {len(pending)} to run")
+    if stale:
+        print(f"{len(stale)} finished jobs do not match the present configuration or data. Remove them to retrain:")
+        for job in stale:
+            print(f"  {RUNS_DIR / job.name}")
+        return False
     if dry_run:
         for job in pending:
             print(f"  {job.name}  ({job.task}, seed {job.seed})")
         return True
-    for dataset, repeat in sorted({(job.dataset, job.repeat) for job in pending}):
-        write_fold(root, dataset, repeat)
 
     waiting: queue.Queue[Job] = queue.Queue()
     for job in pending:
@@ -272,7 +347,8 @@ def train_all(
                 if result == "FAILED":
                     failed.append(job.name)
 
-    workers = [threading.Thread(target=worker, args=(gpu,)) for gpu in gpus or ["0"] for _ in range(per_gpu)]
+    gpus = [gpu.strip() for gpu in gpus or ["0"]]
+    workers = [threading.Thread(target=worker, args=(gpu,)) for gpu in gpus for _ in range(per_gpu)]
     for thread in workers:
         thread.start()
     for thread in workers:
