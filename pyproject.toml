@@ -7,6 +7,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.14,<3.15"
 dependencies = [
+    "chalcedon",
     "numpy",
     "pandas",
     "pyyaml",
@@ -18,11 +19,10 @@ uqbench = "uqbench.cli:main"
 
 [dependency-groups]
 dev = ["pytest"]
-# Training, calibration and splitting. Install with `uv sync --group train`.
+# Training and calibration. Install with `uv sync --group train`.
 train = [
     "chemprop==2.3.1",
     "torch==2.10.0",
-    "chalcedon",
 ]
 
 [build-system]

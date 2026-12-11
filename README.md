@@ -54,6 +54,34 @@ uv run uqbench verify-chembl              # web API; refused unless it serves Ch
 uv run uqbench verify-chembl --from-dump  # archived ChEMBL 37 database dump (5.8 GB)
 ```
 
+## Stage 2: data splitting
+
+```bash
+uv run uqbench split           # write data/splits/<dataset>.csv
+uv run uqbench split --check   # recompute and compare with the files in the repository
+```
+
+Each cleaned dataset is partitioned into 10 subsets of nearly equal size with
+[chalcedon](https://github.com/rowansci/chalcedon): molecules are clustered by
+the Butina algorithm on Morgan fingerprints (radius 2, 2048 bits, Tanimoto
+distance cutoff 0.65), and whole clusters are assigned to subsets. Molecules in
+different subsets therefore never share a cluster. The parameters are in
+[`config/splits.yaml`](config/splits.yaml).
+
+No random numbers are involved, and molecules are always processed in order of
+their id, so the partition is fully determined by the cleaned dataset. The
+assignment files in [`data/splits/`](data/splits) (columns `id`, `cluster`,
+`subset`) are kept in the repository as the reference, and `split --check`
+confirms that a given installation reproduces them.
+[`data/reports/split_summary.csv`](data/reports/split_summary.csv) lists the
+number of clusters and the subset sizes of every dataset.
+
+The subsets are not statistically interchangeable. Clusters are assigned
+largest first, so the low-numbered subsets hold the largest clusters, and a
+cluster larger than a tenth of the dataset makes its subset larger than the
+others (this happens in FreeSolv). Which subsets serve for training,
+validation, calibration and testing is decided in a later stage.
+
 ## Licenses
 
 - **Code**: MIT, see [`LICENSE`](LICENSE).

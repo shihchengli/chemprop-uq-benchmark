@@ -16,6 +16,14 @@ def main(argv: list[str] | None = None) -> None:
     clean = commands.add_parser("clean", help="clean raw datasets into data/processed")
     clean.add_argument("datasets", nargs="*", help="dataset names (default: all)")
 
+    split = commands.add_parser("split", help="partition cleaned datasets into similarity-disjoint subsets")
+    split.add_argument("datasets", nargs="*", help="dataset names (default: all)")
+    split.add_argument(
+        "--check",
+        action="store_true",
+        help="write nothing; recompute and compare with the files in data/splits",
+    )
+
     check = commands.add_parser(
         "verify-chembl", help="check the ChEMBL extracts kept in the repository against ChEMBL itself"
     )
@@ -34,6 +42,10 @@ def main(argv: list[str] | None = None) -> None:
         from .clean import clean_all
 
         clean_all(args.root, args.datasets)
+    elif args.command == "split":
+        from .split import split_all
+
+        sys.exit(0 if split_all(args.root, args.datasets, args.check) else 1)
     elif args.command == "verify-chembl":
         sys.exit(verify_chembl(args.root, args.from_dump))
 

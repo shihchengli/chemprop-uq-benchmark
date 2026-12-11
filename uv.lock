@@ -1280,6 +1280,7 @@ name = "uqbench"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "chalcedon" },
     { name = "numpy" },
     { name = "pandas" },
     { name = "pyyaml" },
@@ -1291,13 +1292,13 @@ dev = [
     { name = "pytest" },
 ]
 train = [
-    { name = "chalcedon" },
     { name = "chemprop" },
     { name = "torch" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "chalcedon", git = "https://github.com/rowansci/chalcedon?rev=92da3cc5bd6ffb0d397cb49ea556f168d1d38b7e" },
     { name = "numpy" },
     { name = "pandas" },
     { name = "pyyaml" },
@@ -1307,7 +1308,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [{ name = "pytest" }]
 train = [
-    { name = "chalcedon", git = "https://github.com/rowansci/chalcedon?rev=92da3cc5bd6ffb0d397cb49ea556f168d1d38b7e" },
     { name = "chemprop", specifier = "==2.3.1" },
     { name = "torch", specifier = "==2.10.0", index = "https://download.pytorch.org/whl/cu126" },
 ]
