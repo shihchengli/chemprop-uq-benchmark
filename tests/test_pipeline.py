@@ -1,0 +1,110 @@
+"""Tests of the checks that link the stages: raw file -> cleaned file -> partition."""
+
+import hashlib
+
+import pandas as pd
+import pytest
+import yaml
+
+from uqbench.clean import clean_all
+from uqbench.download import ChecksumError, install_verified, verify
+from uqbench.fetch import fetch_source
+from uqbench.split import split_all
+
+RAW = "SMILES,value\nCCO,1.0\nOCC,3.0\nc1ccccc1,5.0\nCCCCCCCCO,2.0\nCCCCCCCCCO,2.5\nN#CCC#N,4.0\n"
+
+
+def sha256(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+@pytest.fixture
+def root(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "example.csv").write_text(RAW)
+    config = {
+        "sources": {"example": {"path": "data/example.csv", "sha256": sha256(RAW)}},
+        "datasets": {"example": {"source": "example", "smiles": "SMILES", "targets": {"y": "value"}}},
+    }
+    (tmp_path / "config" / "datasets.yaml").write_text(yaml.safe_dump(config))
+    parameters = {"n_subsets": 2, "similarity_report": [0.35, 0.7], "cutoff": 0.65, "fingerprint": {"radius": 2, "n_bits": 2048}}
+    (tmp_path / "config" / "splits.yaml").write_text(yaml.safe_dump(parameters))
+    return tmp_path
+
+
+def test_verify_and_install_verified(tmp_path):
+    partial, final = tmp_path / "file.part", tmp_path / "file"
+    partial.write_text("content")
+    with pytest.raises(ChecksumError):
+        install_verified(partial, final, sha256("other"))
+    assert not partial.exists() and not final.exists()
+
+    partial.write_text("content")
+    install_verified(partial, final, sha256("content"))
+    assert final.read_text() == "content" and not partial.exists()
+    verify(final, sha256("content"))
+
+
+def test_fetch_verifies_a_file_kept_in_the_repository(root):
+    source = {"path": "data/example.csv", "sha256": sha256(RAW)}
+    assert fetch_source(root, source) == "verified (in repository)"
+    with pytest.raises(ChecksumError):
+        fetch_source(root, source | {"sha256": sha256("other")})
+
+
+def test_clean_refuses_an_altered_raw_file(root):
+    (root / "data" / "example.csv").write_text(RAW.replace("5.0", "6.0"))
+    with pytest.raises(ChecksumError):
+        clean_all(root)
+
+
+def test_clean_check_detects_a_changed_processed_file(root):
+    assert clean_all(root)
+    assert clean_all(root, check=True)
+    processed = root / "data" / "processed" / "example.csv"
+    processed.write_text(processed.read_text().replace("5.0", "6.0"))
+    assert not clean_all(root, check=True)
+
+
+def test_clean_check_writes_nothing(root):
+    assert not clean_all(root, check=True)
+    assert not (root / "data" / "processed").exists()
+    assert not (root / "data" / "reports").exists()
+
+
+def test_split_refuses_a_stale_processed_file(root):
+    clean_all(root)
+    processed = root / "data" / "processed" / "example.csv"
+    processed.write_text(processed.read_text().replace("5.0", "6.0"))
+    with pytest.raises(ChecksumError):
+        split_all(root)
+
+
+def test_split_check_matches_then_detects_changes(root):
+    clean_all(root)
+    assert not split_all(root, check=True)  # nothing written yet
+    assert split_all(root)
+    assert split_all(root, check=True)
+
+    path = root / "data" / "splits" / "example.csv"
+    split = pd.read_csv(path)
+    split["subset"] = 1 - split["subset"]
+    original = path.read_bytes()
+    split.to_csv(path, index=False, lineterminator="\n")
+    assert not split_all(root, check=True)
+
+    path.write_bytes(original)
+    (root / "data" / "splits" / "stray.csv").write_text("id,cluster,subset\n")
+    assert not split_all(root, check=True)
+    assert split_all(root, ["example"], check=True)  # named datasets only
+
+
+def test_split_check_detects_a_changed_summary(root):
+    clean_all(root)
+    split_all(root)
+    report = root / "data" / "reports" / "split_summary.csv"
+    summary = pd.read_csv(report)
+    summary["clusters"] += 1
+    summary.to_csv(report, index=False, lineterminator="\n")
+    assert not split_all(root, check=True)

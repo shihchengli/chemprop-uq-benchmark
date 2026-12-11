@@ -1,0 +1,32 @@
+# Rows of the dataset table of the manuscript that `uqbench table` keeps up to
+# date. `name` is the first cell of the row and `dataset` the dataset in
+# datasets.yaml. The number of tasks and of data points always come from the
+# cleaned data. `description` and `reference`, where given, replace the cells
+# of the manuscript; elsewhere the manuscript's text is kept.
+
+label: tab:dataset   # LaTeX label of the table
+
+rows:
+  - {name: Enthalpy+Noise, dataset: enthalpy_noise}
+  - {name: QM7, dataset: qm7}
+  - {name: QM9, dataset: qm9}
+  - {name: Enamine, dataset: enamine}
+  - {name: Delaney, dataset: delaney}
+  - {name: FreeSolv, dataset: freesolv}
+  - {name: Lipo, dataset: lipo}
+  # Clearance is now the rat hepatocyte assay taken from the AstraZeneca
+  # deposition in ChEMBL, and PPBR keeps only the human assay.
+  - name: Clearance
+    dataset: clearance
+    description: rat hepatocyte intrinsic clearance
+    reference: \citenum{wenlock2015experimental}
+  - name: PPBR
+    dataset: ppbr
+    description: human plasma protein binding rates
+  - {name: LD50, dataset: ld50}
+  - {name: HLM, dataset: hlm}
+  - {name: MDR1-MDCK ER, dataset: mdr1_mdck_er}
+  - {name: Solubility, dataset: solubility}
+  - {name: RLM, dataset: rlm}
+  - {name: hPPB, dataset: hppb}
+  - {name: rPPB, dataset: rppb}

@@ -72,12 +72,19 @@ def _normalize(frame: pd.DataFrame) -> pd.DataFrame:
     """Give both routes the same types and row order."""
     frame = frame[COLUMNS].copy()
     frame["standard_value"] = frame["standard_value"].astype(float)
+    # "=" (or nothing) marks an exact measurement; "<" and ">" a censored one.
+    # Any other relation is refused, so it cannot pass as an exact value.
+    unknown = set(frame["standard_relation"].dropna()) - {"=", "<", ">"}
+    if unknown:
+        raise ValueError(f"unexpected standard_relation values: {sorted(unknown)}")
     frame["standard_relation"] = frame["standard_relation"].where(frame["standard_relation"].isin(["<", ">"]))
-    # Order by the numeric part of the molecule id, then by value, so the
-    # file does not depend on the order in which records are returned.
+    # Order by the numeric part of the molecule id, then by value and by the
+    # remaining columns, so the file does not depend on the order in which
+    # records are returned.
     frame["_number"] = frame["molecule_chembl_id"].str.removeprefix("CHEMBL").astype(int)
-    frame = frame.sort_values(["_number", "standard_value"], kind="stable")
-    return frame.drop(columns="_number").reset_index(drop=True)
+    frame["_relation"] = frame["standard_relation"].fillna("")
+    frame = frame.sort_values(["_number", "standard_value", "_relation", "canonical_smiles"], kind="stable")
+    return frame.drop(columns=["_number", "_relation"]).reset_index(drop=True)
 
 
 def assay_from_api(assay: str, release: str) -> pd.DataFrame:

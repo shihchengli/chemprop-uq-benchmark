@@ -3,8 +3,8 @@
 # `sources` lists every raw file with a pinned URL and a SHA-256 checksum.
 # `datasets` says how each benchmark dataset is built from one source.
 #
-# Not yet included (later stages): the group-additivity enthalpy set, the QM9
-# noise and shift variants, and the Stokes/Broad antibiotic screening sets.
+# Not yet included (later stages): the QM9 noise and shift variants, and the
+# Stokes/Broad antibiotic screening sets.
 
 sources:
   # MoleculeNet, as distributed by DeepChem (the URLs hard-coded in
@@ -71,12 +71,22 @@ sources:
       dump_url: https://ftp.ebi.ac.uk/pub/databases/chembl/ChEMBLdb/releases/chembl_37/chembl_37_sqlite.tar.gz
       dump_sha256: 33c203740555f96067710cdfc1c3c55d890660e5908ec5cbf5817492c290d281
 
+  # Noise-free group-additivity enthalpies of formation of 7.9 million
+  # molecules (McGill, Zenodo record 7626488, version 0.1, CC BY 4.0), the
+  # data set of Heid et al., J. Chem. Inf. Model. 2023, 63, 4012. A zip
+  # archive; datasets name the files they read inside it with `member`.
+  groupadditivity:
+    url: https://zenodo.org/api/records/7626488/files/groupadditivity_h298.zip/content
+    filename: groupadditivity_h298.zip
+    sha256: e0eb2321e27f4ccf59bde9f813288570cbfb83d4fbdc6c727d8c65fb5977ffc0
+
 # Each dataset: `source`, the SMILES column, and `targets` mapping the output
 # column name to the column name in the raw file. Optional `filters` keep only
 # the rows where a column equals a value (`equals`) or is empty (`is_null`).
 # Repeated molecules are always merged by the median of each target.
 # Optional `extra_columns` (same mapping form as `targets`) are carried along
 # unchanged; if merged molecules disagree, their values are joined with ";".
+# Further options are explained where they are used (enthalpy_noise).
 datasets:
   delaney:
     source: delaney
@@ -137,14 +147,24 @@ datasets:
     filters:
       - {column: standard_relation, is_null: true}
 
+  # HLM and RLM: the Biogen file has no censoring flags, but a large share of
+  # the molecules carry exactly the lowest value (958 of 3,087 for HLM, 346 of
+  # 3,054 for RLM), which marks the lower limit of the assay. These rows are
+  # removed, as the censored rows of Clearance are; the limit is inferred from
+  # the repeated value. The few hPPB and rPPB values of exactly 2.0 (100%
+  # unbound; 8 and 6 molecules) are kept.
   hlm:
     source: biogen_adme
     smiles: SMILES
     targets: {log_hlm_clint: LOG HLM_CLint (mL/min/kg)}
+    filters:
+      - {column: LOG HLM_CLint (mL/min/kg), greater_than: 0.675686709}
   rlm:
     source: biogen_adme
     smiles: SMILES
     targets: {log_rlm_clint: LOG RLM_CLint (mL/min/kg)}
+    filters:
+      - {column: LOG RLM_CLint (mL/min/kg), greater_than: 1.027920136}
   mdr1_mdck_er:
     source: biogen_adme
     smiles: SMILES
@@ -161,3 +181,35 @@ datasets:
     source: biogen_adme
     smiles: SMILES
     targets: {log_rppb_unbound: LOG PLASMA PROTEIN BINDING (RAT) (% unbound)}
+
+  # Enthalpy+Noise: the subset of the group-additivity set used by Heid et al.
+  # for their noise studies: their file "0.1" (a tenth of the non-test
+  # molecules, 711,613; for training and validation) and their test set
+  # (790,681). `row_subsets` selects those rows through the index files of the
+  # archive and records which file each molecule came from.
+  #
+  # `noise` adds columns with Gaussian noise on top of the noise-free target:
+  # standard deviation `high` for the molecules that satisfy `high_if`
+  # (`has_nitrogen`, or `positive` target) and `low` for the others. The noise
+  # is drawn from a seeded generator for the molecules in order of their id, so
+  # it is reproducible (the original script used unseeded noise). Every
+  # molecule gets noisy values; which labels a model is trained and tested on is
+  # decided in a later stage.
+  #
+  # `split: false`: this dataset keeps the partition of Heid et al. and is not
+  # clustered (1.5 million molecules).
+  enthalpy_noise:
+    source: groupadditivity
+    member: groupadditivity_h298/dataset/groupadditivity.csv
+    smiles: smiles
+    targets: {h298: h298}
+    extra_columns: {heid_subset: heid_subset}
+    row_subsets:
+      column: heid_subset
+      members:
+        train: groupadditivity_h298/indices/indices_0.1.csv
+        test: groupadditivity_h298/indices/indices_test.csv
+    noise:
+      h298_noise_nitrogen: {target: h298, high_if: has_nitrogen, high: 20.0, low: 2.0, seed: 1}
+      h298_noise_positive: {target: h298, high_if: positive, high: 20.0, low: 2.0, seed: 2}
+    split: false

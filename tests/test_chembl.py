@@ -76,3 +76,10 @@ def test_extract_is_compared_with_either_route(monkeypatch, tmp_path):
 
     extract.write_text(extract.read_text().replace("5.5", "5.6"))
     assert not chembl.matches_chembl(SPEC, extract, tmp_path)
+
+
+def test_unexpected_relation_is_refused():
+    frame = pd.DataFrame([activity("CHEMBL1", 3.0, "<=")])
+    frame["standard_value"] = frame["standard_value"].astype(float)
+    with pytest.raises(ValueError, match="unexpected standard_relation"):
+        chembl._normalize(frame.reindex(columns=chembl.COLUMNS))

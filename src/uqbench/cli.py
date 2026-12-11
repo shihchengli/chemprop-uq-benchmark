@@ -15,14 +15,23 @@ def main(argv: list[str] | None = None) -> None:
 
     clean = commands.add_parser("clean", help="clean raw datasets into data/processed")
     clean.add_argument("datasets", nargs="*", help="dataset names (default: all)")
+    clean.add_argument(
+        "--check",
+        action="store_true",
+        help="write nothing; recompute and compare with the summary report and data/processed",
+    )
 
-    split = commands.add_parser("split", help="partition cleaned datasets into similarity-disjoint subsets")
+    split = commands.add_parser("split", help="partition cleaned datasets into cluster-disjoint subsets")
     split.add_argument("datasets", nargs="*", help="dataset names (default: all)")
     split.add_argument(
         "--check",
         action="store_true",
         help="write nothing; recompute and compare with the files in data/splits",
     )
+
+    table = commands.add_parser("table", help="update the dataset table of the manuscript from the cleaned data")
+    table.add_argument("manuscript", type=Path, help="LaTeX file that contains the table")
+    table.add_argument("--write", action="store_true", help="modify the file (default: only show the changes)")
 
     check = commands.add_parser(
         "verify-chembl", help="check the ChEMBL extracts kept in the repository against ChEMBL itself"
@@ -41,11 +50,15 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "clean":
         from .clean import clean_all
 
-        clean_all(args.root, args.datasets)
+        sys.exit(0 if clean_all(args.root, args.datasets, args.check) else 1)
     elif args.command == "split":
         from .split import split_all
 
         sys.exit(0 if split_all(args.root, args.datasets, args.check) else 1)
+    elif args.command == "table":
+        from .table import update_manuscript
+
+        update_manuscript(args.root, args.manuscript, args.write)
     elif args.command == "verify-chembl":
         sys.exit(verify_chembl(args.root, args.from_dump))
 

@@ -82,3 +82,68 @@ def test_multiple_targets_take_per_target_median():
     frame, _ = clean_frame(raw, {"smiles": "SMILES", "targets": {"a": "a", "b": "b"}})
     assert frame.loc[0, "a"] == 2.0
     assert frame.loc[0, "b"] == 10.0
+
+
+def test_filter_greater_than_drops_the_limit_value():
+    frame = pd.DataFrame({"y": [0.5, 0.5, 0.7, None]})
+    assert list(apply_filters(frame, [{"column": "y", "greater_than": 0.5}])["y"]) == [0.7]
+
+
+def test_filter_that_keeps_nothing_is_an_error():
+    frame = pd.DataFrame({"species": ["Homo sapiens"]})
+    with pytest.raises(ValueError, match="keeps no rows"):
+        apply_filters(frame, [{"column": "species", "equals": "Homo Sapiens"}])
+
+
+@pytest.mark.parametrize(
+    "smiles",
+    [
+        ["CC(=O)O", "CC(=O)[O-]", "CC(=O)[O-].[Na+]"],  # charge state and salt
+        ["O=c1cccc[nH]1", "Oc1ccccn1"],  # tautomers
+        ["CO", "[2H]C([2H])([2H])O"],  # isotopologues
+    ],
+)
+def test_related_forms_stay_separate_molecules(smiles):
+    raw = pd.DataFrame({"SMILES": smiles, "value": range(len(smiles))})
+    frame, counts = clean_frame(raw, SPEC)
+    assert len(frame) == len(smiles)
+    assert counts["rows_merged_away"] == 0
+
+
+def test_noise_is_seeded_and_scaled_by_rule():
+    # A few thousand small molecules: half amines (target 1), half ethers (target -1).
+    chains = ["C" * a + "(" + "C" * b + ")" + "C" * c for a in range(1, 11) for b in range(1, 11) for c in range(1, 21)]
+    smiles = [chain + hetero for chain in chains for hetero in ("N", "OF")]
+    raw = pd.DataFrame({"SMILES": smiles, "value": [1.0, -1.0] * len(chains)})
+    noise = {
+        "by_nitrogen": {"target": "y", "high_if": "has_nitrogen", "high": 20.0, "low": 2.0, "seed": 1},
+        "by_sign": {"target": "y", "high_if": "positive", "high": 20.0, "low": 2.0, "seed": 2},
+    }
+    frame, _ = clean_frame(raw, {**SPEC, "noise": noise})
+    again, _ = clean_frame(raw.sample(frac=1, random_state=0), {**SPEC, "noise": noise})
+    pd.testing.assert_frame_equal(frame, again)  # same noise whatever the row order
+
+    for column in noise:
+        error = frame[column] - frame["y"]
+        nitrogen = frame["smiles"].str.contains("N")  # here, the nitrogen molecules are the positive ones
+        assert 18 < error[nitrogen].std() < 22
+        assert 1.8 < error[~nitrogen].std() < 2.2
+    assert not (frame["by_nitrogen"] == frame["by_sign"]).any()  # different seeds
+
+
+def test_archive_member_and_row_subsets(tmp_path):
+    import zipfile
+
+    from uqbench.clean import read_source
+
+    archive = tmp_path / "source.zip"
+    with zipfile.ZipFile(archive, "w") as file:
+        file.writestr("d/table.csv", "smiles,h\nC,0\nCC,1\nCCC,2\nCCCC,3\n")
+        file.writestr("d/train.csv", "0 2")
+        file.writestr("d/test.csv", "3")
+    spec = {"member": "d/table.csv"}
+    assert len(read_source(archive, spec)) == 4
+    spec["row_subsets"] = {"column": "part", "members": {"train": "d/train.csv", "test": "d/test.csv"}}
+    table = read_source(archive, spec)
+    assert list(table["smiles"]) == ["C", "CCC", "CCCC"]
+    assert list(table["part"]) == ["train", "train", "test"]

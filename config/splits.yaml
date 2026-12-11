@@ -1,9 +1,11 @@
-# How every cleaned dataset is partitioned into similarity-disjoint subsets.
+# How every cleaned dataset is partitioned into cluster-disjoint subsets.
 #
 # Molecules are clustered with the Butina algorithm on Morgan fingerprints
 # (chalcedon), and whole clusters are assigned to subsets, so that molecules in
-# different subsets never share a cluster. The roles the subsets play
-# (training, validation, calibration, test) are decided in a later stage.
+# different subsets never share a cluster. Molecules in different subsets can
+# still be similar: the clustering only ties each molecule to the centre of its
+# own cluster. The roles the subsets play (training, validation, calibration,
+# test) are decided in a later stage.
 
 n_subsets: 10
 
@@ -14,3 +16,7 @@ cutoff: 0.65
 fingerprint:
   radius: 2
   n_bits: 2048
+
+# Tanimoto similarities at which the summary report counts the molecules that
+# have a neighbour in another subset. 0.35 is the clustering cutoff.
+similarity_report: [0.35, 0.7]
