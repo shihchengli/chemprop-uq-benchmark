@@ -75,6 +75,12 @@ def main(argv: list[str] | None = None) -> None:
     metrics.add_argument("datasets", nargs="*", help="dataset names (default: all partitioned datasets)")
     metrics.add_argument("--workers", type=int, default=8, help="processes to use (default: 8)")
 
+    metrics_job = commands.add_parser("metrics-job", help="calibrate and evaluate one repeat of a dataset")
+    metrics_job.add_argument("dataset")
+    metrics_job.add_argument("repeat", type=int)
+
+    commands.add_parser("metrics-tables", help="assemble the metric tables and summaries from the files of the repeats")
+
     figures = commands.add_parser("figures", help="draw the figures of the manuscript from the prediction files")
     figures.add_argument("names", nargs="*", help="figure names (default: all)")
 
@@ -139,6 +145,14 @@ def main(argv: list[str] | None = None) -> None:
         from .metrics import metrics_all
 
         sys.exit(0 if metrics_all(args.root, args.datasets, args.workers) else 1)
+    elif args.command == "metrics-job":
+        from .metrics import metrics_job
+
+        sys.exit(0 if metrics_job(args.root, args.dataset, args.repeat) else 1)
+    elif args.command == "metrics-tables":
+        from .metrics import write_tables
+
+        write_tables(args.root)
     elif args.command == "figures":
         from .figures import figures_all
 

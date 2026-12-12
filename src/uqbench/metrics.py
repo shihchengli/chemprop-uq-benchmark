@@ -37,8 +37,10 @@ Uncertainty methods and their calibration:
       by the conformal quantile of ``max(lower - y, y - upper)`` on the
       calibration set (inward if it is negative).
 
-Two tables are written, with one row per dataset, target, repeat, protocol,
-draw, method and calibration (and, in the second, alpha):
+Each repeat of a dataset is evaluated on its own and its rows are written to
+``results/metrics/<dataset>/repeat_<n>_sigma.csv`` and ``..._interval.csv``.
+Two tables are assembled from those files, with one row per dataset, target,
+repeat, protocol, draw, method and calibration (and, in the second, alpha):
 
 ``results/metrics_sigma.csv``
     Measures that take a standard deviation per molecule, as in the original
@@ -61,6 +63,7 @@ each repeat and give the mean and standard deviation over the repeats.
 from __future__ import annotations
 
 import hashlib
+import io
 import math
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -70,11 +73,17 @@ import pandas as pd
 import yaml
 
 from .predict import PREDICTIONS_DIR, fold_state
+from .reports import write_if_changed
 from .train import list_jobs, load_training
 
 ANALYSIS_CONFIG = Path("config/analysis.yaml")
 RESULTS_DIR = Path("results")
+METRICS_DIR = RESULTS_DIR / "metrics"
 REPORTS_DIR = Path("data/reports")
+TABLES = ("sigma", "interval")
+# Raise this number when the calculation changes, so that the workflow
+# (Snakefile) evaluates every repeat again.
+FORMAT = 1
 VARIANCE_METHODS = ("ensemble", "dropout", "mve", "evidential")
 KEYS = ["dataset", "target", "repeat", "protocol", "draw", "method", "calibration"]
 
@@ -267,29 +276,44 @@ def summarize(table: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
     return summary[["repeats", *(f"{name}_{part}" for name in values for part in ("mean", "std"))]].reset_index()
 
 
+def fold_file(root: Path, dataset: str, repeat: int, table: str) -> Path:
+    """The file with the rows of one repeat of a dataset in one of the tables."""
+    return root / METRICS_DIR / dataset / f"repeat_{repeat}_{table}.csv"
+
+
+def metrics_job(root: Path, dataset: str, repeat: int) -> bool:
+    """Evaluate one repeat of a dataset and write its rows. Return whether it had predictions."""
+    if fold_state(root, dataset, repeat) != "done":
+        print(f"  {dataset} repeat {repeat}: no up-to-date predictions; run `uqbench predict` first")
+        return False
+    for name, table in zip(TABLES, evaluate_fold(root, dataset, repeat)):
+        text = table.to_csv(index=False, lineterminator="\n", float_format="%.8g")
+        write_if_changed(fold_file(root, dataset, repeat, name), text.encode())
+    return True
+
+
+def write_tables(root: Path) -> None:
+    """Assemble the two tables from the files of the repeats, and write their summaries."""
+    folds = list(dict.fromkeys((job.dataset, job.repeat) for job in list_jobs(root)))
+    for name, keys in zip(TABLES, (KEYS, [*KEYS, "alpha"])):
+        texts = [path.read_text() for fold in folds if (path := fold_file(root, *fold, name)).exists()]
+        if not texts:
+            continue
+        headers = {text.split("\n", 1)[0] for text in texts}
+        if len(headers) > 1:
+            raise ValueError(f"the {name} files in {METRICS_DIR} have different columns")
+        content = headers.pop() + "\n" + "".join(text.split("\n", 1)[1] for text in texts)
+        write_if_changed(root / RESULTS_DIR / f"metrics_{name}.csv", content.encode())
+        table = pd.read_csv(io.StringIO(content))
+        summary = summarize(table, keys).to_csv(index=False, lineterminator="\n", float_format="%.6g")
+        write_if_changed(root / REPORTS_DIR / f"metrics_{name}_summary.csv", summary.encode())
+        print(f"{len(table)} rows in {RESULTS_DIR / f'metrics_{name}.csv'}, {summary.count(chr(10)) - 1} in the summary")
+
+
 def metrics_all(root: Path, datasets: list[str] | None = None, workers: int = 8) -> bool:
     """Evaluate every repeat that has predictions and write the tables. Return whether all had."""
     folds = sorted({(job.dataset, job.repeat) for job in list_jobs(root, datasets)})
-    ready = [fold for fold in folds if fold_state(root, *fold) == "done"]
-    for dataset, repeat in sorted(set(folds) - set(ready)):
-        print(f"  {dataset} repeat {repeat}: no up-to-date predictions; run `uqbench predict` first")
     with ProcessPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(evaluate_fold, [root] * len(ready), *zip(*ready))) if ready else []
-    if not results:
-        return False
-    order = {name: position for position, name in enumerate(dict.fromkeys(dataset for dataset, _ in folds))}
-    outputs = {"sigma": (pd.concat([result[0] for result in results]), KEYS)}
-    outputs["interval"] = (pd.concat([result[1] for result in results]), [*KEYS, "alpha"])
-    (root / RESULTS_DIR).mkdir(exist_ok=True)
-    for name, (table, keys) in outputs.items():
-        if datasets:  # keep the rows of the other datasets
-            path = root / RESULTS_DIR / f"metrics_{name}.csv"
-            if path.exists():
-                old = pd.read_csv(path)
-                table = pd.concat([old[~old["dataset"].isin(set(table["dataset"]))], table])
-        table = table.sort_values("dataset", key=lambda column: column.map(order), kind="stable")
-        table.to_csv(root / RESULTS_DIR / f"metrics_{name}.csv", index=False, lineterminator="\n", float_format="%.8g")
-        summary = summarize(table, keys)
-        summary.to_csv(root / REPORTS_DIR / f"metrics_{name}_summary.csv", index=False, lineterminator="\n", float_format="%.6g")
-        print(f"{len(table)} rows in {RESULTS_DIR / f'metrics_{name}.csv'}, {len(summary)} in the summary")
-    return len(ready) == len(folds)
+        done = list(pool.map(metrics_job, [root] * len(folds), *zip(*folds))) if folds else []
+    write_tables(root)
+    return bool(done) and all(done)

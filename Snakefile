@@ -3,7 +3,8 @@
 #
 #   uv run snakemake -n data/splits/delaney.csv    # show what would run, and why
 #   uv run snakemake data/splits/delaney.csv       # run it
-#   uv run snakemake -n                            # everything
+#   uv run snakemake -n                            # the cleaned data and partitions
+#   uv run snakemake -n metrics                    # up to the metric tables
 #
 # Each step calls `uqbench` for one item (one source file, one dataset, ...).
 # A step is repeated when a file it reads is newer than its result, or when
@@ -17,6 +18,7 @@ import re
 
 from uqbench.clean import species_columns
 from uqbench.config import load_config, source_path
+from uqbench.metrics import FORMAT as METRICS_FORMAT, load_analysis
 from uqbench.predict import FORMAT as PREDICTION_FORMAT
 from uqbench.split import load_split_parameters
 from uqbench.train import load_training, model_variants
@@ -69,6 +71,13 @@ rule predictions:
     """The predictions of all models for the held-back molecules, and the list of them."""
     input:
         "data/reports/prediction_manifest.csv",
+
+
+rule metrics:
+    """The measures of the uncertainties: the full tables and their summaries."""
+    input:
+        "data/reports/metrics_sigma_summary.csv",
+        "data/reports/metrics_interval_summary.csv",
 
 
 rule fetch:
@@ -219,3 +228,35 @@ rule manifests:
         "data/reports/prediction_manifest.csv",
     shell:
         "uqbench manifests"
+
+
+# No GPU and one thread each: the repeats are evaluated side by side on the
+# cores given to Snakemake.
+rule evaluate:
+    """Calibrate and evaluate the uncertainties of one repeat of a dataset."""
+    input:
+        table="predictions/{dataset}/repeat_{repeat}.csv",
+        record="predictions/{dataset}/repeat_{repeat}.json",
+    output:
+        sigma="results/metrics/{dataset}/repeat_{repeat}_sigma.csv",
+        interval="results/metrics/{dataset}/repeat_{repeat}_interval.csv",
+    params:
+        format=METRICS_FORMAT,
+        analysis=load_analysis(ROOT),
+        alphas=TRAINING["methods"]["quantile"]["alphas"],
+    shell:
+        "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 "
+        "uqbench metrics-job {wildcards.dataset} {wildcards.repeat}"
+
+
+rule metric_tables:
+    """Assemble the metric tables from the files of the repeats, and summarize them."""
+    input:
+        expand("results/metrics/{dataset}/repeat_{repeat}_{table}.csv", dataset=PARTITIONED, repeat=REPEATS, table=["sigma", "interval"]),
+    output:
+        "results/metrics_sigma.csv",
+        "results/metrics_interval.csv",
+        "data/reports/metrics_sigma_summary.csv",
+        "data/reports/metrics_interval_summary.csv",
+    shell:
+        "uqbench metrics-tables"

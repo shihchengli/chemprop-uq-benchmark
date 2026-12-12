@@ -246,7 +246,9 @@ on the calibration set (`scaled`), and with conformal intervals built from
 total variance. The quantile models are evaluated as given (`raw`) and after
 conformal quantile regression (`conformal`).
 
-Two tables are written to `results/` (not under version control), one row per
+Each repeat of a dataset is evaluated on its own, into files under
+`results/metrics/`. Two tables are assembled from them in `results/` (not
+under version control), one row per
 dataset, target, repeat, protocol, draw, method and calibration:
 `metrics_sigma.csv`, with the measures that take a standard deviation per
 molecule (RMSE, Spearman correlation between error and uncertainty, negative
@@ -259,6 +261,10 @@ and
 average them over the draws of each repeat and give the mean and standard
 deviation over the 5 repeats. The exact definitions are at the top of
 [`src/uqbench/metrics.py`](src/uqbench/metrics.py).
+
+`uv run snakemake metrics` brings the tables and summaries up to date: it
+evaluates only the repeats whose predictions or settings
+([`config/analysis.yaml`](config/analysis.yaml)) changed.
 
 ## Dataset table of the manuscript
 
