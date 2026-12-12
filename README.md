@@ -266,6 +266,41 @@ deviation over the 5 repeats. The exact definitions are at the top of
 evaluates only the repeats whose predictions or settings
 ([`config/analysis.yaml`](config/analysis.yaml)) changed.
 
+## Stage 6: figures
+
+```
+uv run snakemake figures                  # all figures
+uv run uqbench figures rmse_higher-N      # one figure, by the file name the manuscript uses
+```
+
+draws the figures of the manuscript and its Supporting Information that this
+benchmark can produce, into `figures/`: each as PDF and PNG, with a CSV file
+of the numbers it shows. The drawing code follows the notebook of the
+original study, so the figures look the same: style, sizes, labels, order of
+the methods and colors (Dropout, Ensemble, MVE, Evidential, CQR, QR, in the
+order of the color cycle). The original figures use Arial; where it is not
+installed, Liberation Sans is used, which has the same letter widths.
+
+| Files | Figure |
+|---|---|
+| `rmse_<group>`, `cal_<group>` | confidence curves and calibration curves of the methods; groups `lower-N`, `higher-N`, `tdc`, `adme`, `qm9_co_training` |
+| `rmse_<group>_conformal`, `cal_<group>_conformal` | the same for CQR at each level the quantile models were trained at |
+| `rmse_1`, `spmn_1`, `auce_1`, `ence_1`, `nll_1` and `..._2` | bar charts per dataset and method, from `results/metrics_sigma.csv` |
+| `fig_s1_cqr_uncertainty_distribution_alpha_0.3` | distributions of the CQR uncertainty |
+
+Everything is measured on the test halves of the `exchangeable` protocol of
+stage 5, averaged over the draws of each repeat; curves and bars show the mean
+over the 5 repeats and its 95% confidence interval (Student's t). As in the
+original study, the dropout, ensemble, mean-variance and evidential models are
+drawn without calibration. The definitions are at the top of
+[`src/uqbench/figures.py`](src/uqbench/figures.py).
+
+Not drawn, because the benchmark does not have their models: the figures of
+the noise experiments (`noise_ga`, `noise_qm9_avg`, `error_curve`), of the
+antibiotic screening (`stokes`, `stokes_dist`) and of the comparison of mean
+and median quantile models (`CQR_average_median_*`, `CQR_error_dist*`,
+`CQR_avg_minus_median_diff*`, `distribution_agnostic_calibration_*`).
+
 ## Dataset table of the manuscript
 
 ```bash

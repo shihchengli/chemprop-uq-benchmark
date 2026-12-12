@@ -5,6 +5,7 @@
 #   uv run snakemake data/splits/delaney.csv       # run it
 #   uv run snakemake -n                            # the cleaned data and partitions
 #   uv run snakemake -n metrics                    # up to the metric tables
+#   uv run snakemake -n figures                    # up to the figures
 #
 # Each step calls `uqbench` for one item (one source file, one dataset, ...).
 # A step is repeated when a file it reads is newer than its result, or when
@@ -18,6 +19,7 @@ import re
 
 from uqbench.clean import species_columns
 from uqbench.config import load_config, source_path
+from uqbench import figures as figure_code
 from uqbench.metrics import FORMAT as METRICS_FORMAT, load_analysis
 from uqbench.predict import FORMAT as PREDICTION_FORMAT
 from uqbench.split import load_split_parameters
@@ -78,6 +80,12 @@ rule metrics:
     input:
         "data/reports/metrics_sigma_summary.csv",
         "data/reports/metrics_interval_summary.csv",
+
+
+rule figures:
+    """The figures of the manuscript and its Supporting Information."""
+    input:
+        expand("figures/{figure}.pdf", figure=figure_code.FIGURES),
 
 
 rule fetch:
@@ -260,3 +268,29 @@ rule metric_tables:
         "data/reports/metrics_interval_summary.csv",
     shell:
         "uqbench metrics-tables"
+
+
+def figure_inputs(wildcards):
+    """What a figure is drawn from: the metric table, or the prediction files of its datasets."""
+    if figure_code.reads_metric_table(wildcards.figure):
+        return ["results/metrics_sigma.csv"]
+    return expand("predictions/{dataset}/repeat_{repeat}.csv", dataset=figure_code.figure_datasets(wildcards.figure), repeat=REPEATS)
+
+
+rule figure:
+    """Draw one figure, with the numbers it shows."""
+    input:
+        figure_inputs,
+    output:
+        "figures/{figure}.pdf",
+        "figures/{figure}.png",
+        "figures/{figure}.csv",
+    params:
+        format=figure_code.FORMAT,
+        figure=lambda wildcards: str(figure_code.FIGURES[wildcards.figure]),
+        analysis=load_analysis(ROOT),
+        alphas=TRAINING["methods"]["quantile"]["alphas"],
+    wildcard_constraints:
+        figure="|".join(re.escape(name) for name in figure_code.FIGURES),
+    shell:
+        "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 uqbench figures {wildcards.figure}"
