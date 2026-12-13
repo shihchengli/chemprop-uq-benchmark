@@ -1,7 +1,7 @@
 """Figures of the manuscript and its Supporting Information, drawn from this benchmark.
 
-Each figure is written to ``figures/`` under the file name the manuscript
-uses, as PDF and PNG, next to a CSV file with the numbers that are drawn. The
+Each figure is drawn for one split scheme and written to ``figures/<scheme>/``
+under the file name the manuscript uses, as PDF and PNG, next to a CSV file with the numbers that are drawn. The
 drawing code follows the notebook of the original study ("3.1 Uncertainty
 Benchmarking"): same style, sizes, labels, order of the methods and colors
 (the color cycle in the order Dropout, Ensemble, MVE, Evidential, CQR, QR).
@@ -37,7 +37,7 @@ Kinds of figure
         The same two kinds for CQR at each level the quantile models were
         trained at.
     ``<measure>_1``, ``<measure>_2``
-        Bars per dataset and method, from ``results/metrics_sigma.csv``. RMSE
+        Bars per dataset and method, from ``results/<scheme>/metrics_sigma.csv``. RMSE
         is divided by its mean over the methods and repeats of the dataset.
     ``fig_s1_cqr_uncertainty_distribution_alpha_0.3``
         Distribution of the CQR standard deviation of the test molecules (first
@@ -54,8 +54,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .metrics import RESULTS_DIR, conformal_quantile, draws, load_analysis, mean_and_variance, normal_quantile
-from .predict import PREDICTIONS_DIR
+from .metrics import conformal_quantile, draws, load_analysis, mean_and_variance, normal_quantile, results_dir
+from .predict import predictions_file
+from .split import DEFAULT_SCHEME
 from .train import load_training
 
 FIGURES_DIR = Path("figures")
@@ -174,13 +175,13 @@ def level_label(alpha: float) -> str:
 
 
 @lru_cache(maxsize=8)
-def load_predictions(root: Path, dataset: str, repeat: int) -> pd.DataFrame:
-    return pd.read_csv(root / PREDICTIONS_DIR / dataset / f"repeat_{repeat}.csv")
+def load_predictions(root: Path, dataset: str, repeat: int, scheme: str) -> pd.DataFrame:
+    return pd.read_csv(root / predictions_file(scheme, dataset, repeat))
 
 
-def target_table(root: Path, dataset: str, target: str | None, repeat: int) -> pd.DataFrame:
+def target_table(root: Path, dataset: str, target: str | None, repeat: int, scheme: str) -> pd.DataFrame:
     """The predictions for one target of a dataset in one repeat."""
-    predictions = load_predictions(root, dataset, repeat)
+    predictions = load_predictions(root, dataset, repeat, scheme)
     targets = predictions["target"].unique()
     if target is None and len(targets) != 1:
         raise ValueError(f"{dataset} has several targets; name one")
@@ -235,12 +236,14 @@ def calibration_curve(y: np.ndarray, prediction: np.ndarray, variance: np.ndarra
     return np.array([0.0, *inside, 1.0])
 
 
-def panel_curves(root: Path, kind: str, dataset: str, target: str | None, labels: tuple[str, ...], levels: dict) -> dict:
+def panel_curves(
+    root: Path, kind: str, dataset: str, target: str | None, labels: tuple[str, ...], levels: dict, scheme: str
+) -> dict:
     """Return label -> array (repeats x points): the curve of each repeat, averaged over its draws."""
     redraws = load_analysis(root)["redraws"]
     curves = {label: [] for label in labels}
     for repeat in range(load_training(root)["repeats"]):
-        table = target_table(root, dataset, target, repeat)
+        table = target_table(root, dataset, target, repeat, scheme)
         y = table["y"].to_numpy()
         per_draw = {label: [] for label in labels}
         for _, calibration, test in draws(table, "exchangeable", redraws, f"{dataset}/repeat_{repeat}"):
@@ -291,11 +294,11 @@ def use_original_style():
     return plt
 
 
-def save(fig, root: Path, name: str, numbers: pd.DataFrame) -> list[Path]:
+def save(fig, root: Path, name: str, numbers: pd.DataFrame, scheme: str) -> list[Path]:
     """Write a figure as PDF and PNG and its numbers as CSV. Return the files."""
     import matplotlib.pyplot as plt
 
-    stem = root / FIGURES_DIR / name
+    stem = root / FIGURES_DIR / scheme / name
     stem.parent.mkdir(parents=True, exist_ok=True)
     files = [stem.with_name(f"{name}.{suffix}") for suffix in ("pdf", "png", "csv")]
     fig.savefig(files[0], dpi=500)
@@ -310,7 +313,7 @@ def thicken(legend) -> None:
         line.set_linewidth(3.0)
 
 
-def curves_figure(root: Path, name: str) -> list[Path]:
+def curves_figure(root: Path, name: str, scheme: str) -> list[Path]:
     """Draw a figure of confidence or calibration curves."""
     figure = FIGURES[name]
     plt = use_original_style()
@@ -333,7 +336,7 @@ def curves_figure(root: Path, name: str) -> list[Path]:
     for position, (title, dataset, target) in enumerate(panels):
         row, column = divmod(position, columns)
         ax = axes[row][column]
-        for label, values in panel_curves(root, figure.kind, dataset, target, labels, levels).items():
+        for label, values in panel_curves(root, figure.kind, dataset, target, labels, levels, scheme).items():
             mean, half_width = mean_and_interval(values)
             ax.plot(x, mean, label=label, linewidth=2, color=colors[label])
             ax.fill_between(x, mean - half_width, mean + half_width, alpha=0.3, edgecolor=None, color=colors[label])
@@ -347,13 +350,13 @@ def curves_figure(root: Path, name: str) -> list[Path]:
             ax.plot([0, 1], [0, 1], "k--")
         ax.set_title(title, pad=20, fontsize=26)
     fig.tight_layout()
-    return save(fig, root, name, pd.concat(numbers, ignore_index=True))
+    return save(fig, root, name, pd.concat(numbers, ignore_index=True), scheme)
 
 
-def bar_values(root: Path, measure: str, group: str) -> pd.DataFrame:
+def bar_values(root: Path, measure: str, group: str, scheme: str) -> pd.DataFrame:
     """Return one value per dataset, method and repeat: the measure averaged over the draws of the repeat."""
     column, _, with_qr = BAR_MEASURES[measure]
-    table = pd.read_csv(root / RESULTS_DIR / "metrics_sigma.csv")
+    table = pd.read_csv(root / results_dir(scheme) / "metrics_sigma.csv")
     table = table[table["protocol"] == "exchangeable"]
     kinds = {(method, "raw"): label for label, method in VARIANCE_METHODS.items()}
     kinds |= {("quantile", "conformal"): "CQR"} | ({("quantile", "raw"): "QR"} if with_qr else {})
@@ -378,13 +381,13 @@ def bar_values(root: Path, measure: str, group: str) -> pd.DataFrame:
     return values
 
 
-def bars_figure(root: Path, name: str) -> list[Path]:
+def bars_figure(root: Path, name: str, scheme: str) -> list[Path]:
     """Draw a bar chart of one measure."""
     figure = FIGURES[name]
     plt = use_original_style()
     import seaborn as sns
 
-    values = bar_values(root, figure.measure, figure.group)
+    values = bar_values(root, figure.measure, figure.group, scheme)
     methods = [label for label in BENCHMARK if label in set(values["method"])]
     fig, ax = plt.subplots(figsize=(14, 6))
     sns.barplot(
@@ -409,30 +412,30 @@ def bars_figure(root: Path, name: str) -> list[Path]:
         low, high = ax.get_ylim()
         ax.set_ylim(low, high + figure.headroom * (high - low))
     fig.tight_layout()
-    return save(fig, root, name, values)
+    return save(fig, root, name, values, scheme)
 
 
-def distribution_values(root: Path) -> pd.DataFrame:
+def distribution_values(root: Path, scheme: str) -> pd.DataFrame:
     """Return the CQR standard deviation of the test molecules over its median in the repeat, pooled per dataset."""
     alpha = load_analysis(root)["sigma_alpha"]
     parts = []
     for title, dataset, target in GROUPS["lower-N"]:
         for repeat in range(load_training(root)["repeats"]):
-            table = target_table(root, dataset, target, repeat)
+            table = target_table(root, dataset, target, repeat, scheme)
             _, calibration, test = next(draws(table, "exchangeable", 1, f"{dataset}/repeat_{repeat}"))
             sigma = np.sqrt(quantile_outputs(table, calibration, alpha)["CQR"][1][test])
             parts.append(pd.DataFrame({"dataset": title, "repeat": repeat, "value": sigma / np.median(sigma)}))
     return pd.concat(parts, ignore_index=True)
 
 
-def distribution_figure(root: Path, name: str) -> list[Path]:
+def distribution_figure(root: Path, name: str, scheme: str) -> list[Path]:
     """Draw the distributions of the median-normalized CQR uncertainty (violins on a logarithmic axis)."""
     from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
     from scipy.stats import gaussian_kde
 
     plt = use_original_style()
     plt.rcParams.update({"font.size": 12, "axes.labelsize": 13, "xtick.labelsize": 12, "ytick.labelsize": 12})
-    values = distribution_values(root)
+    values = distribution_values(root, scheme)
     if (values["value"] <= 0).any():
         raise ValueError("a CQR interval has no width; the logarithmic axis cannot show it")
     fig, ax = plt.subplots(figsize=(6.99, 5.31))
@@ -481,26 +484,26 @@ def distribution_figure(root: Path, name: str) -> list[Path]:
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     fig.tight_layout()
-    return save(fig, root, name, pd.DataFrame(summary))
+    return save(fig, root, name, pd.DataFrame(summary), scheme)
 
 
-def draw_figure(root: Path, name: str) -> list[Path]:
-    """Draw one figure. Return the files written."""
+def draw_figure(root: Path, name: str, scheme: str = DEFAULT_SCHEME) -> list[Path]:
+    """Draw one figure of a scheme. Return the files written."""
     figure = FIGURES[name]
     if isinstance(figure, Curves):
-        return curves_figure(root, name)
+        return curves_figure(root, name, scheme)
     if isinstance(figure, Bars):
-        return bars_figure(root, name)
-    return distribution_figure(root, name)
+        return bars_figure(root, name, scheme)
+    return distribution_figure(root, name, scheme)
 
 
-def figures_all(root: Path, names: list[str] | None = None) -> bool:
-    """Draw the named figures (default: all). Return whether every name was known."""
+def figures_all(root: Path, names: list[str] | None = None, scheme: str = DEFAULT_SCHEME) -> bool:
+    """Draw the named figures (default: all) of a scheme. Return whether every name was known."""
     unknown = [name for name in names or [] if name not in FIGURES]
     if unknown:
         print(f"unknown figures: {', '.join(unknown)}; known: {', '.join(FIGURES)}")
         return False
     for name in names or list(FIGURES):
-        for path in draw_figure(root, name):
+        for path in draw_figure(root, name, scheme):
             print(path.relative_to(root))
     return True

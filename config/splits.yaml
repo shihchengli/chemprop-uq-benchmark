@@ -1,18 +1,32 @@
-# How every cleaned dataset is partitioned into cluster-disjoint subsets.
+# How every cleaned dataset is partitioned into subsets.
 #
-# Molecules are clustered with the Butina algorithm on Morgan fingerprints
-# (chalcedon), and whole clusters are assigned to subsets, so that molecules in
-# different subsets never share a cluster. Molecules in different subsets can
-# still be similar: the clustering only ties each molecule to the centre of its
-# own cluster. The roles the subsets play (training, validation, calibration,
-# test) are decided in a later stage.
+# Each scheme gives every dataset its own partition, and everything that
+# follows (folds, models, predictions, metrics, figures) is done once per
+# scheme, in directories named after it (data/splits/<scheme>, runs/<scheme>,
+# ...). The roles the subsets play (training, validation, calibration, test)
+# are decided in a later stage, the same way for every scheme.
+#
+# cluster: molecules are clustered with the Butina algorithm on Morgan
+#   fingerprints (chalcedon), and whole clusters are assigned to subsets, so
+#   that molecules in different subsets never share a cluster. Molecules in
+#   different subsets can still be similar: the clustering only ties each
+#   molecule to the centre of its own cluster.
+# random: molecules are shuffled with a fixed seed and dealt to the subsets in
+#   turn, so the subsets differ in size by at most one molecule.
+
+schemes: [cluster, random]
 
 n_subsets: 10
 
-# Tanimoto distance cutoff: molecules within this distance are neighbours.
-# 0.65 is chalcedon's default (Tanimoto similarity of at least 0.35).
-cutoff: 0.65
+cluster:
+  # Tanimoto distance cutoff: molecules within this distance are neighbours.
+  # 0.65 is chalcedon's default (Tanimoto similarity of at least 0.35).
+  cutoff: 0.65
 
+random:
+  seed: 0
+
+# Fingerprints for the clustering and for the similarity report (all schemes).
 fingerprint:
   radius: 2
   n_bits: 2048

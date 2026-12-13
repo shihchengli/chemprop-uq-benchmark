@@ -131,8 +131,8 @@ def test_tables_are_assembled_from_the_files_of_the_repeats(tmp_path, monkeypatc
     from uqbench import metrics
 
     folds = [SimpleNamespace(dataset=dataset, repeat=repeat) for dataset in ("b", "a") for repeat in (0, 1)]
-    monkeypatch.setattr(metrics, "list_jobs", lambda root: folds)
-    (tmp_path / metrics.REPORTS_DIR).mkdir(parents=True)
+    monkeypatch.setattr(metrics, "list_jobs", lambda root, scheme: folds)
+    reports = tmp_path / metrics.scheme_reports_dir("cluster")
     for fold in folds[:3]:  # the last repeat has not been evaluated
         for name, extra in (("sigma", ""), ("interval", ",alpha")):
             path = metrics.fold_file(tmp_path, fold.dataset, fold.repeat, name)
@@ -140,8 +140,8 @@ def test_tables_are_assembled_from_the_files_of_the_repeats(tmp_path, monkeypatc
             keys = f"{fold.dataset},y,{fold.repeat},shift,0,mve,raw"
             path.write_text(f"dataset,target,repeat,protocol,draw,method,calibration{extra},rmse\n{keys}{extra and ',0.1'},{fold.repeat + 1}\n")
     metrics.write_tables(tmp_path)
-    table = pd.read_csv(tmp_path / metrics.RESULTS_DIR / "metrics_sigma.csv")
+    table = pd.read_csv(tmp_path / metrics.results_dir("cluster") / "metrics_sigma.csv")
     assert list(zip(table["dataset"], table["repeat"])) == [("b", 0), ("b", 1), ("a", 0)]
-    summary = pd.read_csv(tmp_path / metrics.REPORTS_DIR / "metrics_sigma_summary.csv")
+    summary = pd.read_csv(reports / "metrics_sigma_summary.csv")
     assert summary["rmse_mean"].tolist() == [1.5, 1.0] and summary["repeats"].tolist() == [2, 1]
-    assert len(pd.read_csv(tmp_path / metrics.REPORTS_DIR / "metrics_interval_summary.csv")) == 2
+    assert len(pd.read_csv(reports / "metrics_interval_summary.csv")) == 2

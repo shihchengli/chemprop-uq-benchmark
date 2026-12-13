@@ -28,7 +28,10 @@ def root(tmp_path):
         "datasets": {"example": {"source": "example", "smiles": "SMILES", "targets": {"y": "value"}}},
     }
     (tmp_path / "config" / "datasets.yaml").write_text(yaml.safe_dump(config))
-    parameters = {"n_subsets": 10, "similarity_report": [0.35, 0.7], "cutoff": 0.65, "fingerprint": {"radius": 2, "n_bits": 2048}}
+    parameters = {
+        "schemes": ["cluster", "random"], "n_subsets": 10, "similarity_report": [0.35, 0.7],
+        "cluster": {"cutoff": 0.65}, "random": {"seed": 0}, "fingerprint": {"radius": 2, "n_bits": 2048},
+    }  # fmt: skip
     (tmp_path / "config" / "splits.yaml").write_text(yaml.safe_dump(parameters))
     return tmp_path
 
@@ -87,7 +90,7 @@ def test_split_check_matches_then_detects_changes(root):
     assert split_all(root)
     assert split_all(root, check=True)
 
-    path = root / "data" / "splits" / "example.csv"
+    path = root / "data" / "splits" / "cluster" / "example.csv"
     split = pd.read_csv(path)
     split["subset"] = 1 - split["subset"]
     original = path.read_bytes()
@@ -95,7 +98,7 @@ def test_split_check_matches_then_detects_changes(root):
     assert not split_all(root, check=True)
 
     path.write_bytes(original)
-    (root / "data" / "splits" / "stray.csv").write_text("id,cluster,subset\n")
+    (root / "data" / "splits" / "cluster" / "stray.csv").write_text("id,cluster,subset\n")
     assert not split_all(root, check=True)
     assert split_all(root, ["example"], check=True)  # named datasets only
 
@@ -103,7 +106,7 @@ def test_split_check_matches_then_detects_changes(root):
 def test_split_check_detects_a_changed_summary(root):
     clean_all(root)
     split_all(root)
-    report = root / "data" / "reports" / "split_summary.csv"
+    report = root / "data" / "reports" / "cluster" / "split_summary.csv"
     summary = pd.read_csv(report)
     summary["clusters"] += 1
     summary.to_csv(report, index=False, lineterminator="\n")
@@ -123,11 +126,11 @@ def test_finished_jobs_are_done_until_their_plan_changes(root, monkeypatch):
     (job,) = train.list_jobs(root)
     train.write_fold(root, "example", 0)
     assert train.job_state(root, job) == "pending"
-    held_back = pd.read_csv(root / "runs" / "example" / "repeat_0" / "held_back.csv")["id"]
-    fold = pd.read_csv(root / "runs" / "example" / "repeat_0" / "fold.csv")
+    held_back = pd.read_csv(root / "runs" / "cluster" / "example" / "repeat_0" / "held_back.csv")["id"]
+    fold = pd.read_csv(root / "runs" / "cluster" / "example" / "repeat_0" / "fold.csv")
     assert not set(held_back) & set(fold["id"]) and len(held_back) + len(fold) == 5
 
-    output = root / "runs" / job.name
+    output = root / job.path
     output.mkdir(parents=True)
     (output / "job.json").write_text(json.dumps(train.job_plan(root, job) | {"model_sha256": "0"}))
     assert train.job_state(root, job) == "done"
@@ -158,7 +161,30 @@ def test_held_back_molecules_are_the_ones_predicted(root):
     )
     train.write_fold(root, "example", 0)
     frame = predict.held_back_frame(root, "example", 0)
-    fold = pd.read_csv(root / "runs" / "example" / "repeat_0" / "fold.csv")
+    fold = pd.read_csv(root / "runs" / "cluster" / "example" / "repeat_0" / "fold.csv")
     assert set(frame["subset"]) <= {0, 1} and not set(frame["id"]) & set(fold["id"])
     assert len(frame) + len(fold) == 5
     assert predict.fold_state(root, "example", 0) == "untrained"  # no models yet
+
+
+def test_schemes_are_kept_apart(root):
+    """Each scheme has its own partition, folds and job directories; the seeds of a job are shared."""
+    from uqbench import train
+
+    clean_all(root)
+    assert split_all(root) and split_all(root, scheme="random")
+    assert split_all(root, check=True) and split_all(root, check=True, scheme="random")
+    cluster = pd.read_csv(root / "data" / "splits" / "cluster" / "example.csv")
+    random = pd.read_csv(root / "data" / "splits" / "random" / "example.csv")
+    assert "cluster" in cluster and "cluster" not in random
+    assert sorted(cluster["id"]) == sorted(random["id"])
+    assert (root / "data" / "reports" / "random" / "split_summary.csv").exists()
+    (root / "config" / "training.yaml").write_text(
+        yaml.safe_dump({"repeats": 1, "epochs": 3, "methods": {"mve": {"task": "regression-mve"}}})
+    )
+    (first,) = train.list_jobs(root)
+    (second,) = train.list_jobs(root, scheme="random")
+    assert first.seed == second.seed and first.path != second.path
+    assert train.write_fold(root, "example", 0, "random") == root / "runs" / "random" / "example" / "repeat_0" / "fold.csv"
+    with pytest.raises(ValueError):
+        train.list_jobs(root, scheme="scaffold")

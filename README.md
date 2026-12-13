@@ -113,11 +113,22 @@ uv run uqbench verify-chembl --from-dump  # archived ChEMBL 37 database dump (5.
 ## Stage 2: data splitting
 
 ```bash
-uv run uqbench split           # write data/splits/<dataset>.csv
-uv run uqbench split --check   # recompute and compare with the files in the repository
+uv run uqbench split                     # write data/splits/cluster/<dataset>.csv
+uv run uqbench split --check             # recompute and compare with the files in the repository
+uv run uqbench --scheme random split     # write data/splits/random/<dataset>.csv
 ```
 
-Each cleaned dataset is partitioned into 10 subsets of nearly equal size with
+Each cleaned dataset is partitioned into 10 subsets by each of two schemes,
+listed in [`config/splits.yaml`](config/splits.yaml): `cluster` (the main one,
+described below) and `random`. Everything after this stage (folds, models,
+predictions, metrics, figures) is done once per scheme, in directories named
+after it: `data/splits/<scheme>`, `runs/<scheme>`, `predictions/<scheme>`,
+`results/<scheme>`, `figures/<scheme>` and `data/reports/<scheme>`. The
+`uqbench` commands take the scheme as `--scheme` (default `cluster`); the
+Snakemake targets `models`, `predictions`, `metrics` and `figures` cover both
+schemes, and `figures_random` (and so on) one of them.
+
+In the `cluster` scheme, each cleaned dataset is partitioned into 10 subsets of nearly equal size with
 [chalcedon](https://github.com/rowansci/chalcedon): molecules are clustered by
 the Butina algorithm on Morgan fingerprints (radius 2, 2048 bits, Tanimoto
 distance cutoff 0.65), and whole clusters are assigned to subsets. Molecules in
@@ -128,12 +139,12 @@ are in [`config/splits.yaml`](config/splits.yaml).
 
 No random numbers are involved, and molecules are always processed in order of
 their id, so the partition is fully determined by the cleaned dataset. The
-assignment files in `data/splits/` (columns `id`, `cluster`, `subset`,
+assignment files in `data/splits/cluster/` (columns `id`, `cluster`, `subset`,
 `nearest_other_subset`) are generated and not kept in the repository; their
-checksums are, in [`data/reports/splits/`](data/reports/splits), and
+checksums are, in [`data/reports/cluster/splits/`](data/reports/cluster/splits), and
 `split --check` confirms that a given installation reproduces them and the
 summary report.
-[`data/reports/split_summary.csv`](data/reports/split_summary.csv) lists the
+[`data/reports/cluster/split_summary.csv`](data/reports/cluster/split_summary.csv) lists the
 number of clusters and the subset sizes of every dataset.
 
 Molecules in different subsets can still be similar: the clustering only
@@ -150,6 +161,15 @@ largest first, so the low-numbered subsets hold the largest clusters, and a
 cluster larger than a tenth of the dataset makes its subset larger than the
 others (this happens in FreeSolv). Which subsets serve for training,
 validation, calibration and testing is decided in a later stage.
+
+In the `random` scheme, the molecules, in order of their id, are shuffled with
+a fixed seed (in [`config/splits.yaml`](config/splits.yaml)) and dealt to the
+10 subsets in turn, so the subsets differ in size by at most one molecule. Its
+assignment files have no `cluster` column, and its summary report
+(`data/reports/random/split_summary.csv`) gives the same similarity counts, so
+the two schemes can be compared. The subsets play the same roles in both
+schemes, and a model has the same seed in both, so the models of the two
+schemes differ only in the molecules they are trained on.
 
 ## Stage 3: training
 
@@ -182,7 +202,7 @@ the parameter v of the predicted distribution to at least 1e-5. The loss is
 defined in [`src/uqbench/v1.py`](src/uqbench/v1.py) and added to Chemprop's
 command line, so that everything else in the training is unchanged.
 
-The trained models are kept in `runs/` (not under version control, about 1.3 MB
+The trained models are kept in `runs/<scheme>/` (not under version control, about 1.3 MB
 each), next to the exact command, the seed, the versions of Chemprop and torch,
 the training log and the checksums of the model and of the training file. Each
 repeat also has the training file given to Chemprop (`fold.csv`) and the list
@@ -195,7 +215,7 @@ too, and takes every unnamed column as a target, without saying so. The
 training stage names both explicitly and, after each training, checks in
 Chemprop's log the values the loss really had and the number of targets.
 
-[`data/reports/training_manifest.csv`](data/reports/training_manifest.csv) lists
+[`data/reports/cluster/training_manifest.csv`](data/reports/cluster/training_manifest.csv) lists
 every model with its task, alpha, extra input columns and checksum. Training on
 a GPU is not reproducible bit for bit, so these files, and not a rerun, are the
 reference for the later stages.
@@ -209,7 +229,7 @@ uv run uqbench predict --gpus 0,1,2,3,4,5,6     # everything; resumes where it s
 
 For every dataset and repeat, the held-back molecules are given to the 11
 trained models, and the raw outputs are written to
-`predictions/<dataset>/repeat_<r>.csv` (not under version control): the
+`predictions/<scheme>/<dataset>/repeat_<r>.csv` (not under version control): the
 prediction of each ensemble member, the mean and variance of 10 predictions
 with dropout active, the mean and variance of the mean-variance model, the four
 outputs of the evidential model, and the two quantiles of each quantile model.
@@ -220,7 +240,7 @@ The data reach the models through Chemprop's own functions, as in
 `chemprop predict`. Each model file is compared with the checksum recorded
 after training before it is used. A repeat is predicted again only if its
 models, its molecules or the settings changed.
-[`data/reports/prediction_manifest.csv`](data/reports/prediction_manifest.csv)
+[`data/reports/cluster/prediction_manifest.csv`](data/reports/cluster/prediction_manifest.csv)
 lists the prediction files with their checksums.
 
 ## Stage 5: calibration and metrics
@@ -247,7 +267,7 @@ total variance. The quantile models are evaluated as given (`raw`) and after
 conformal quantile regression (`conformal`).
 
 Each repeat of a dataset is evaluated on its own, into files under
-`results/metrics/`. Two tables are assembled from them in `results/` (not
+`results/<scheme>/metrics/`. Two tables are assembled from them in `results/<scheme>/` (not
 under version control), one row per
 dataset, target, repeat, protocol, draw, method and calibration:
 `metrics_sigma.csv`, with the measures that take a standard deviation per
@@ -255,9 +275,10 @@ molecule (RMSE, Spearman correlation between error and uncertainty, negative
 log-likelihood, miscalibration area, ENCE, sharpness, confidence-curve area),
 and `metrics_interval.csv`, with coverage, mean and median width and interval
 score at each level (68.27%, 90%, 95%).
-[`data/reports/metrics_sigma_summary.csv`](data/reports/metrics_sigma_summary.csv)
+[`data/reports/cluster/metrics_sigma_summary.csv`](data/reports/cluster/metrics_sigma_summary.csv)
 and
-[`data/reports/metrics_interval_summary.csv`](data/reports/metrics_interval_summary.csv)
+[`data/reports/cluster/metrics_interval_summary.csv`](data/reports/cluster/metrics_interval_summary.csv)
+(and the same under `data/reports/random/`)
 average them over the draws of each repeat and give the mean and standard
 deviation over the 5 repeats. The exact definitions are at the top of
 [`src/uqbench/metrics.py`](src/uqbench/metrics.py).
@@ -269,12 +290,13 @@ evaluates only the repeats whose predictions or settings
 ## Stage 6: figures
 
 ```
-uv run snakemake figures                  # all figures
+uv run snakemake figures                  # all figures, both schemes
+uv run snakemake figures_random           # all figures of one scheme
 uv run uqbench figures rmse_higher-N      # one figure, by the file name the manuscript uses
 ```
 
 draws the figures of the manuscript and its Supporting Information that this
-benchmark can produce, into `figures/`: each as PDF and PNG, with a CSV file
+benchmark can produce, into `figures/<scheme>/`: each as PDF and PNG, with a CSV file
 of the numbers it shows. The drawing code follows the notebook of the
 original study, so the figures look the same: style, sizes, labels, order of
 the methods and colors (Dropout, Ensemble, MVE, Evidential, CQR, QR, in the
@@ -285,7 +307,7 @@ installed, Liberation Sans is used, which has the same letter widths.
 |---|---|
 | `rmse_<group>`, `cal_<group>` | confidence curves and calibration curves of the methods; groups `lower-N`, `higher-N`, `tdc`, `adme`, `qm9_co_training` |
 | `rmse_<group>_conformal`, `cal_<group>_conformal` | the same for CQR at each level the quantile models were trained at |
-| `rmse_1`, `spmn_1`, `auce_1`, `ence_1`, `nll_1` and `..._2` | bar charts per dataset and method, from `results/metrics_sigma.csv` |
+| `rmse_1`, `spmn_1`, `auce_1`, `ence_1`, `nll_1` and `..._2` | bar charts per dataset and method, from `results/<scheme>/metrics_sigma.csv` |
 | `fig_s1_cqr_uncertainty_distribution_alpha_0.3` | distributions of the CQR uncertainty |
 
 Everything is measured on the test halves of the `exchangeable` protocol of

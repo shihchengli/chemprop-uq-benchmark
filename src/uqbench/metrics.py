@@ -37,12 +37,14 @@ Uncertainty methods and their calibration:
       by the conformal quantile of ``max(lower - y, y - upper)`` on the
       calibration set (inward if it is negative).
 
+Everything here is done for one split scheme at a time, and every path below
+is under ``results/<scheme>`` (or ``data/reports/<scheme>`` for the summaries).
 Each repeat of a dataset is evaluated on its own and its rows are written to
-``results/metrics/<dataset>/repeat_<n>_sigma.csv`` and ``..._interval.csv``.
+``metrics/<dataset>/repeat_<n>_sigma.csv`` and ``..._interval.csv``.
 Two tables are assembled from those files, with one row per dataset, target,
 repeat, protocol, draw, method and calibration (and, in the second, alpha):
 
-``results/metrics_sigma.csv``
+``metrics_sigma.csv``
     Measures that take a standard deviation per molecule, as in the original
     study: errors of the point prediction, Spearman correlation between
     absolute error and uncertainty, negative log-likelihood, miscalibration
@@ -51,12 +53,11 @@ repeat, protocol, draw, method and calibration (and, in the second, alpha):
     method the point prediction is the midpoint of the interval of the model
     trained at ``sigma_alpha`` (one standard deviation on each side), and the
     standard deviation is half its width.
-``results/metrics_interval.csv``
+``metrics_interval.csv``
     Measures of the intervals themselves at each alpha: the fraction of test
     values inside, the mean and median width, and the interval score.
 
-``data/reports/metrics_sigma_summary.csv`` and
-``data/reports/metrics_interval_summary.csv`` average these over the draws of
+``metrics_sigma_summary.csv`` and ``metrics_interval_summary.csv`` average these over the draws of
 each repeat and give the mean and standard deviation over the repeats.
 """
 
@@ -72,20 +73,24 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from .predict import PREDICTIONS_DIR, fold_state
+from .predict import fold_state, predictions_file
 from .reports import write_if_changed
+from .split import DEFAULT_SCHEME, scheme_reports_dir
 from .train import list_jobs, load_training
 
 ANALYSIS_CONFIG = Path("config/analysis.yaml")
 RESULTS_DIR = Path("results")
-METRICS_DIR = RESULTS_DIR / "metrics"
-REPORTS_DIR = Path("data/reports")
 TABLES = ("sigma", "interval")
 # Raise this number when the calculation changes, so that the workflow
 # (Snakefile) evaluates every repeat again.
 FORMAT = 1
 VARIANCE_METHODS = ("ensemble", "dropout", "mve", "evidential")
 KEYS = ["dataset", "target", "repeat", "protocol", "draw", "method", "calibration"]
+
+
+def results_dir(scheme: str) -> Path:
+    """The directory of the metric tables of a scheme."""
+    return RESULTS_DIR / scheme
 
 
 def load_analysis(root: Path) -> dict:
@@ -247,11 +252,13 @@ def evaluate_draw(
     return sigma_rows, interval_rows
 
 
-def evaluate_fold(root: Path, dataset: str, repeat: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+def evaluate_fold(
+    root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Evaluate every target, protocol and draw of one repeat of a dataset."""
     analysis = load_analysis(root)
     alphas = [float(alpha) for alpha in load_training(root)["methods"]["quantile"]["alphas"]]
-    predictions = pd.read_csv(root / PREDICTIONS_DIR / dataset / f"repeat_{repeat}.csv")
+    predictions = pd.read_csv(root / predictions_file(scheme, dataset, repeat))
     sigma_rows, interval_rows = [], []
     for target, table in predictions.groupby("target", sort=False):
         table = table.reset_index(drop=True)
@@ -276,44 +283,49 @@ def summarize(table: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
     return summary[["repeats", *(f"{name}_{part}" for name in values for part in ("mean", "std"))]].reset_index()
 
 
-def fold_file(root: Path, dataset: str, repeat: int, table: str) -> Path:
+def fold_file(root: Path, dataset: str, repeat: int, table: str, scheme: str = DEFAULT_SCHEME) -> Path:
     """The file with the rows of one repeat of a dataset in one of the tables."""
-    return root / METRICS_DIR / dataset / f"repeat_{repeat}_{table}.csv"
+    return root / results_dir(scheme) / "metrics" / dataset / f"repeat_{repeat}_{table}.csv"
 
 
-def metrics_job(root: Path, dataset: str, repeat: int) -> bool:
+def metrics_job(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> bool:
     """Evaluate one repeat of a dataset and write its rows. Return whether it had predictions."""
-    if fold_state(root, dataset, repeat) != "done":
-        print(f"  {dataset} repeat {repeat}: no up-to-date predictions; run `uqbench predict` first")
+    if fold_state(root, dataset, repeat, scheme) != "done":
+        print(f"  {scheme} {dataset} repeat {repeat}: no up-to-date predictions; run `uqbench predict` first")
         return False
-    for name, table in zip(TABLES, evaluate_fold(root, dataset, repeat)):
+    for name, table in zip(TABLES, evaluate_fold(root, dataset, repeat, scheme)):
         text = table.to_csv(index=False, lineterminator="\n", float_format="%.8g")
-        write_if_changed(fold_file(root, dataset, repeat, name), text.encode())
+        write_if_changed(fold_file(root, dataset, repeat, name, scheme), text.encode())
     return True
 
 
-def write_tables(root: Path) -> None:
-    """Assemble the two tables from the files of the repeats, and write their summaries."""
-    folds = list(dict.fromkeys((job.dataset, job.repeat) for job in list_jobs(root)))
+def write_tables(root: Path, scheme: str = DEFAULT_SCHEME) -> None:
+    """Assemble the two tables of a scheme from the files of the repeats, and write their summaries."""
+    folds = list(dict.fromkeys((job.dataset, job.repeat) for job in list_jobs(root, scheme=scheme)))
     for name, keys in zip(TABLES, (KEYS, [*KEYS, "alpha"])):
-        texts = [path.read_text() for fold in folds if (path := fold_file(root, *fold, name)).exists()]
+        files = [fold_file(root, *fold, name, scheme) for fold in folds]
+        texts = [path.read_text() for path in files if path.exists()]
         if not texts:
             continue
         headers = {text.split("\n", 1)[0] for text in texts}
         if len(headers) > 1:
-            raise ValueError(f"the {name} files in {METRICS_DIR} have different columns")
+            raise ValueError(f"the {name} files in {results_dir(scheme) / 'metrics'} have different columns")
         content = headers.pop() + "\n" + "".join(text.split("\n", 1)[1] for text in texts)
-        write_if_changed(root / RESULTS_DIR / f"metrics_{name}.csv", content.encode())
+        output = results_dir(scheme) / f"metrics_{name}.csv"
+        write_if_changed(root / output, content.encode())
         table = pd.read_csv(io.StringIO(content))
         summary = summarize(table, keys).to_csv(index=False, lineterminator="\n", float_format="%.6g")
-        write_if_changed(root / REPORTS_DIR / f"metrics_{name}_summary.csv", summary.encode())
-        print(f"{len(table)} rows in {RESULTS_DIR / f'metrics_{name}.csv'}, {summary.count(chr(10)) - 1} in the summary")
+        write_if_changed(root / scheme_reports_dir(scheme) / f"metrics_{name}_summary.csv", summary.encode())
+        print(f"{len(table)} rows in {output}, {summary.count(chr(10)) - 1} in the summary")
 
 
-def metrics_all(root: Path, datasets: list[str] | None = None, workers: int = 8) -> bool:
-    """Evaluate every repeat that has predictions and write the tables. Return whether all had."""
-    folds = sorted({(job.dataset, job.repeat) for job in list_jobs(root, datasets)})
+def metrics_all(
+    root: Path, datasets: list[str] | None = None, workers: int = 8, scheme: str = DEFAULT_SCHEME
+) -> bool:
+    """Evaluate every repeat of a scheme that has predictions and write the tables. Return whether all had."""
+    folds = sorted({(job.dataset, job.repeat) for job in list_jobs(root, datasets, scheme=scheme)})
     with ProcessPoolExecutor(max_workers=workers) as pool:
-        done = list(pool.map(metrics_job, [root] * len(folds), *zip(*folds))) if folds else []
-    write_tables(root)
+        jobs = [pool.submit(metrics_job, root, dataset, repeat, scheme) for dataset, repeat in folds]
+        done = [job.result() for job in jobs]
+    write_tables(root, scheme)
     return bool(done) and all(done)

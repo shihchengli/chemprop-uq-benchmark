@@ -89,9 +89,9 @@ def test_bars_average_draws_and_normalize_rmse(tmp_path):
             for repeat in range(2):
                 for draw in range(2):
                     rows.append({"dataset": dataset, "target": "y", "repeat": repeat, "protocol": "exchangeable", "draw": draw, "method": method, "calibration": kind, "rmse": rmse + draw})
-    (tmp_path / figures.RESULTS_DIR).mkdir()
-    pd.DataFrame(rows).to_csv(tmp_path / figures.RESULTS_DIR / "metrics_sigma.csv", index=False)
-    values = figures.bar_values(tmp_path, "rmse", "2")
+    (tmp_path / figures.results_dir("cluster")).mkdir(parents=True)
+    pd.DataFrame(rows).to_csv(tmp_path / figures.results_dir("cluster") / "metrics_sigma.csv", index=False)
+    values = figures.bar_values(tmp_path, "rmse", "2", "cluster")
     assert set(values["method"]) == {"Dropout", "Ensemble", "MVE", "Evidential", "CQR"}  # no QR in this chart
     hlm = values[values["label"] == "HLM"]
     assert len(hlm) == 10  # 5 methods x 2 repeats, draws averaged

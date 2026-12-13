@@ -8,6 +8,11 @@ from pathlib import Path
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="uqbench", description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="repository root (default: current directory)")
+    parser.add_argument(
+        "--scheme",
+        default="cluster",
+        help="split scheme of config/splits.yaml, for the stages from `split` on (default: cluster)",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
 
     fetch = commands.add_parser("fetch", help="retrieve raw data files and verify their checksums")
@@ -27,12 +32,12 @@ def main(argv: list[str] | None = None) -> None:
         help="record the datasets' own report rows only; 'uqbench summary' assembles the summary reports",
     )
 
-    split = commands.add_parser("split", help="partition cleaned datasets into cluster-disjoint subsets")
+    split = commands.add_parser("split", help="partition cleaned datasets into subsets, by the chosen scheme")
     split.add_argument("datasets", nargs="*", help="dataset names (default: all)")
     split.add_argument(
         "--check",
         action="store_true",
-        help="write nothing; recompute and compare with the files in data/splits",
+        help="write nothing; recompute and compare with the files in data/splits/<scheme>",
     )
     split.add_argument(
         "--no-summary",
@@ -40,7 +45,7 @@ def main(argv: list[str] | None = None) -> None:
         help="record the datasets' own report rows only; 'uqbench summary' assembles the summary reports",
     )
 
-    commands.add_parser("summary", help="assemble the summary reports from the per-dataset report files")
+    commands.add_parser("summary", help="assemble the summary reports from the per-dataset report files (all schemes)")
 
     train = commands.add_parser("train", help="train the benchmark models with Chemprop and keep them")
     train.add_argument("datasets", nargs="*", help="dataset names (default: all partitioned datasets)")
@@ -109,7 +114,7 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "split":
         from .split import split_all
 
-        sys.exit(0 if split_all(args.root, args.datasets, args.check, not args.no_summary) else 1)
+        sys.exit(0 if split_all(args.root, args.datasets, args.check, not args.no_summary, args.scheme) else 1)
     elif args.command == "summary":
         from .reports import write_summaries
 
@@ -117,46 +122,51 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "train":
         from .train import train_all
 
-        done = train_all(args.root, args.datasets, args.repeats, args.gpus.split(","), args.per_gpu, args.dry_run)
+        done = train_all(
+            args.root, args.datasets, args.repeats, args.gpus.split(","), args.per_gpu, args.dry_run, args.scheme
+        )
         sys.exit(0 if done else 1)
     elif args.command == "fold":
         from .train import write_fold
 
-        print(write_fold(args.root, args.dataset, args.repeat).relative_to(args.root))
+        print(write_fold(args.root, args.dataset, args.repeat, args.scheme).relative_to(args.root))
     elif args.command == "train-job":
         from .train import train_job
 
-        sys.exit(0 if train_job(args.root, args.dataset, args.repeat, args.model) else 1)
+        sys.exit(0 if train_job(args.root, args.dataset, args.repeat, args.model, args.scheme) else 1)
     elif args.command == "predict-job":
         from .predict import predict_job
 
-        sys.exit(0 if predict_job(args.root, args.dataset, args.repeat) else 1)
+        sys.exit(0 if predict_job(args.root, args.dataset, args.repeat, args.scheme) else 1)
     elif args.command == "manifests":
         from . import predict, train
 
-        print(f"{len(train.write_manifest(args.root))} models in {train.MANIFEST}")
-        print(f"{len(predict.write_manifest(args.root))} prediction files in {predict.MANIFEST}")
+        print(f"{len(train.write_manifest(args.root, args.scheme))} models in {train.manifest_path(args.scheme)}")
+        models = len(predict.write_manifest(args.root, args.scheme))
+        print(f"{models} prediction files in {predict.manifest_path(args.scheme)}")
     elif args.command == "predict":
         from .predict import predict_all
 
-        done = predict_all(args.root, args.datasets, args.repeats, args.gpus.split(","), args.per_gpu, args.dry_run)
+        done = predict_all(
+            args.root, args.datasets, args.repeats, args.gpus.split(","), args.per_gpu, args.dry_run, args.scheme
+        )
         sys.exit(0 if done else 1)
     elif args.command == "metrics":
         from .metrics import metrics_all
 
-        sys.exit(0 if metrics_all(args.root, args.datasets, args.workers) else 1)
+        sys.exit(0 if metrics_all(args.root, args.datasets, args.workers, args.scheme) else 1)
     elif args.command == "metrics-job":
         from .metrics import metrics_job
 
-        sys.exit(0 if metrics_job(args.root, args.dataset, args.repeat) else 1)
+        sys.exit(0 if metrics_job(args.root, args.dataset, args.repeat, args.scheme) else 1)
     elif args.command == "metrics-tables":
         from .metrics import write_tables
 
-        write_tables(args.root)
+        write_tables(args.root, args.scheme)
     elif args.command == "figures":
         from .figures import figures_all
 
-        sys.exit(0 if figures_all(args.root, args.names) else 1)
+        sys.exit(0 if figures_all(args.root, args.names, args.scheme) else 1)
     elif args.command == "table":
         from .table import update_manuscript
 

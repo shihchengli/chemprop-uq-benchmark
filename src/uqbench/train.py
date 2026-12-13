@@ -1,6 +1,7 @@
 """Training of the benchmark models with Chemprop, keeping the trained models.
 
-One job trains one model: a dataset, a repeat and a model name. Each job
+One job trains one model: a split scheme, a dataset, a repeat and a model
+name. Each job
 
 1. reads the fold file of its dataset and repeat (the training and validation
    molecules only; the molecules held back for calibration and testing are
@@ -17,6 +18,10 @@ run in parallel, a fixed number per GPU.
 A dataset that mixes species gives the model its 0/1 species columns as extra
 input features (``--descriptors-columns``), switching off Chemprop's scaling
 of them. The same columns must be given when the model is used for prediction.
+
+The seed of a job depends on its dataset, repeat and model, not on its scheme:
+the models of the two schemes start from the same random numbers and differ
+only by the molecules they are trained on.
 
 Training on a GPU is not reproducible bit for bit, which is why the models
 themselves are kept: later stages use these files and never retrain.
@@ -43,11 +48,10 @@ from .config import load_config
 from .download import sha256_of, verify
 from .gpu import ONE_THREAD, gpu_slot
 from .reports import read_rows
-from .split import SPLIT_REPORT_DIR, SPLITS_DIR, load_split_parameters
+from .split import DEFAULT_SCHEME, load_split_parameters, scheme_reports_dir, split_report_dir, splits_dir
 
 TRAINING_CONFIG = Path("config") / "training.yaml"
 RUNS_DIR = Path("runs")
-MANIFEST = Path("data") / "reports" / "training_manifest.csv"
 MODEL_FILE = Path("model_0") / "best.pt"
 # Losses defined in uqbench.v1 (named here so that this module does not import Chemprop).
 OWN_LOSSES = {"evidential-v1"}
@@ -62,15 +66,31 @@ class Job:
     model: str  # e.g. "ensemble_3", "mve", "quantile_0.1"
     task: str
     options: tuple[tuple[str, str], ...]
+    scheme: str = DEFAULT_SCHEME
 
     @property
     def name(self) -> str:
         return f"{self.dataset}/repeat_{self.repeat}/{self.model}"
 
     @property
+    def path(self) -> Path:
+        """The directory of the job's model, under ``runs``."""
+        return RUNS_DIR / self.scheme / self.name
+
+    @property
     def seed(self) -> int:
         """A seed that depends only on the job's name."""
         return int(hashlib.sha256(self.name.encode()).hexdigest()[:8], 16) % 2**31
+
+
+def manifest_path(scheme: str) -> Path:
+    """The list of the finished models of a scheme."""
+    return scheme_reports_dir(scheme) / "training_manifest.csv"
+
+
+def fold_dir(scheme: str, dataset: str, repeat: int) -> Path:
+    """The directory of a repeat of a dataset, under ``runs``: its fold files and its models."""
+    return RUNS_DIR / scheme / dataset / f"repeat_{repeat}"
 
 
 def load_training(root: Path) -> dict:
@@ -103,8 +123,12 @@ def model_variants(training: dict) -> list[tuple[str, str, dict]]:
     return variants
 
 
-def list_jobs(root: Path, datasets: list[str] | None = None, repeats: list[int] | None = None) -> list[Job]:
-    """Return every job of the named datasets and repeats (default: all)."""
+def list_jobs(
+    root: Path, datasets: list[str] | None = None, repeats: list[int] | None = None, scheme: str = DEFAULT_SCHEME
+) -> list[Job]:
+    """Return every job of a scheme for the named datasets and repeats (default: all)."""
+    if scheme not in load_split_parameters(root)["schemes"]:
+        raise ValueError(f"unknown split scheme '{scheme}'")
     training = load_training(root)
     config = load_config(root)["datasets"]
     split = [name for name, spec in config.items() if spec.get("split", True)]
@@ -113,7 +137,7 @@ def list_jobs(root: Path, datasets: list[str] | None = None, repeats: list[int] 
         raise ValueError(f"not trained by this stage: {', '.join(unknown)}")
     common = training.get("chemprop_options", {}) | {"epochs": training["epochs"]}
     return [
-        Job(dataset, repeat, model, task, tuple((key, str(value)) for key, value in (common | options).items()))
+        Job(dataset, repeat, model, task, tuple((key, str(value)) for key, value in (common | options).items()), scheme)
         for dataset in datasets or split
         for repeat in (range(training["repeats"]) if repeats is None else repeats)
         for model, task, options in model_variants(training)
@@ -129,10 +153,10 @@ def fold_frame(molecules: pd.DataFrame, split: pd.DataFrame, repeat: int, n_subs
     return frame[frame["split"] != "held_back"].reset_index(drop=True)
 
 
-def write_fold(root: Path, dataset: str, repeat: int) -> Path:
-    """Write the fold file of a dataset and repeat, after verifying its inputs."""
-    recorded = read_rows(root, SPLIT_REPORT_DIR)
-    split_path = root / SPLITS_DIR / f"{dataset}.csv"
+def write_fold(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> Path:
+    """Write the fold file of a dataset and repeat in one scheme, after verifying its inputs."""
+    recorded = read_rows(root, split_report_dir(scheme))
+    split_path = root / splits_dir(scheme) / f"{dataset}.csv"
     verify(split_path, recorded[dataset]["sha256"])
     fold = fold_frame(
         pd.read_csv(verify_processed(root, dataset)),
@@ -140,7 +164,7 @@ def write_fold(root: Path, dataset: str, repeat: int) -> Path:
         repeat,
         load_split_parameters(root)["n_subsets"],
     )
-    path = root / RUNS_DIR / dataset / f"repeat_{repeat}" / "fold.csv"
+    path = root / fold_dir(scheme, dataset, repeat) / "fold.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
     held_back = sorted(set(pd.read_csv(split_path)["id"]) - set(fold["id"]))
     _write_if_changed(path, fold.to_csv(index=False, lineterminator="\n"))
@@ -193,10 +217,10 @@ def job_plan(root: Path, job: Job) -> dict:
     The fold file must exist. Two jobs with the same plan train the same model
     from the same data, up to the randomness of the GPU.
     """
-    fold = root / RUNS_DIR / job.dataset / f"repeat_{job.repeat}" / "fold.csv"
+    fold = root / fold_dir(job.scheme, job.dataset, job.repeat) / "fold.csv"
     spec = load_config(root)["datasets"][job.dataset]
     features = species_columns(spec)
-    command = chemprop_command(job, fold, list(spec["targets"]), root / RUNS_DIR / job.name, features)
+    command = chemprop_command(job, fold, list(spec["targets"]), root / job.path, features)
     return {
         "job": job.name,
         "task": job.task,
@@ -211,7 +235,7 @@ def job_plan(root: Path, job: Job) -> dict:
 
 def job_state(root: Path, job: Job) -> str:
     """Return ``pending``, ``done`` or ``stale`` (finished with another command or fold)."""
-    record = root / RUNS_DIR / job.name / "job.json"
+    record = root / job.path / "job.json"
     if not record.exists():
         return "pending"
     saved = json.loads(record.read_text())
@@ -233,7 +257,7 @@ def n_targets_in_log(log: str) -> int | None:
 
 def run_job(root: Path, job: Job, gpu: str) -> str:
     """Train one model on one GPU. Return ``done``, ``skipped`` or ``FAILED``."""
-    output = root / RUNS_DIR / job.name
+    output = root / job.path
     record = output / "job.json"
     if record.exists():
         return "skipped"
@@ -275,46 +299,46 @@ def run_job(root: Path, job: Job, gpu: str) -> str:
     return "done"
 
 
-def find_job(root: Path, dataset: str, repeat: int, model: str) -> Job:
-    """Return the job of a dataset, repeat and model name."""
-    jobs = {job.model: job for job in list_jobs(root, [dataset], [repeat])}
+def find_job(root: Path, dataset: str, repeat: int, model: str, scheme: str = DEFAULT_SCHEME) -> Job:
+    """Return the job of a scheme, dataset, repeat and model name."""
+    jobs = {job.model: job for job in list_jobs(root, [dataset], [repeat], scheme)}
     if model not in jobs:
         raise ValueError(f"no model '{model}'; the models are: {', '.join(jobs)}")
     return jobs[model]
 
 
-def train_job(root: Path, dataset: str, repeat: int, model: str) -> bool:
+def train_job(root: Path, dataset: str, repeat: int, model: str, scheme: str = DEFAULT_SCHEME) -> bool:
     """Train one model on a free GPU slot (see :mod:`uqbench.gpu`). Return whether it is done.
 
     The fold file must exist (``uqbench fold``). A finished job that matches
     the present configuration is left as it is; a stale one is refused.
     """
-    job = find_job(root, dataset, repeat, model)
+    job = find_job(root, dataset, repeat, model, scheme)
     state = job_state(root, job)
     if state == "stale":
-        print(f"{job.name}: finished with another configuration or fold; remove {RUNS_DIR / job.name} to retrain")
+        print(f"{job.path}: finished with another configuration or fold; remove it to retrain")
         return False
     if state == "pending":
         with gpu_slot(root) as gpu:
             started = time.time()
             result = run_job(root, job, gpu)
-            print(f"{job.name}: {result} (GPU {gpu}, {time.time() - started:.0f} s)", flush=True)
+            print(f"{job.scheme}/{job.name}: {result} (GPU {gpu}, {time.time() - started:.0f} s)", flush=True)
         return result == "done"
-    print(f"{job.name}: already done")
+    print(f"{job.scheme}/{job.name}: already done")
     return True
 
 
-def write_manifest(root: Path) -> pd.DataFrame:
-    """List the finished jobs of the present configuration in ``data/reports/training_manifest.csv``.
+def write_manifest(root: Path, scheme: str = DEFAULT_SCHEME) -> pd.DataFrame:
+    """List the finished jobs of a scheme in ``data/reports/<scheme>/training_manifest.csv``.
 
     Models of jobs that are stale or no longer in the configuration are left out.
     """
     rows = []
-    for job in list_jobs(root):
-        fold = root / RUNS_DIR / job.dataset / f"repeat_{job.repeat}" / "fold.csv"
+    for job in list_jobs(root, scheme=scheme):
+        fold = root / fold_dir(scheme, job.dataset, job.repeat) / "fold.csv"
         if not fold.exists() or job_state(root, job) != "done":
             continue
-        saved = json.loads((root / RUNS_DIR / job.name / "job.json").read_text())
+        saved = json.loads((root / job.path / "job.json").read_text())
         rows.append(
             {
                 "dataset": job.dataset,
@@ -333,7 +357,7 @@ def write_manifest(root: Path) -> pd.DataFrame:
     columns = ["dataset", "repeat", "model", "task", "alpha", "descriptors", "seed", "chemprop", "torch",
                "fold_sha256", "model_sha256"]  # fmt: skip
     manifest = pd.DataFrame(rows, columns=columns)
-    path = root / MANIFEST
+    path = root / manifest_path(scheme)
     path.parent.mkdir(parents=True, exist_ok=True)
     manifest.to_csv(path, index=False, lineterminator="\n")
     return manifest
@@ -346,11 +370,12 @@ def train_all(
     gpus: list[str] | None = None,
     per_gpu: int = 1,
     dry_run: bool = False,
+    scheme: str = DEFAULT_SCHEME,
 ) -> bool:
-    """Train every job of the named datasets and repeats. Return True if none failed."""
-    jobs = list_jobs(root, datasets, repeats)
+    """Train every job of a scheme for the named datasets and repeats. Return True if none failed."""
+    jobs = list_jobs(root, datasets, repeats, scheme)
     for dataset, repeat in sorted({(job.dataset, job.repeat) for job in jobs}):
-        write_fold(root, dataset, repeat)
+        write_fold(root, dataset, repeat, scheme)
     states = {job: job_state(root, job) for job in jobs}
     pending = [job for job in jobs if states[job] == "pending"]
     stale = [job for job in jobs if states[job] == "stale"]
@@ -358,7 +383,7 @@ def train_all(
     if stale:
         print(f"{len(stale)} finished jobs do not match the present configuration or data. Remove them to retrain:")
         for job in stale:
-            print(f"  {RUNS_DIR / job.name}")
+            print(f"  {job.path}")
         return False
     if dry_run:
         for job in pending:
@@ -379,9 +404,9 @@ def train_all(
             started = time.time()
             result = run_job(root, job, gpu)
             with lock:
-                print(f"{job.name}: {result} (GPU {gpu}, {time.time() - started:.0f} s)", flush=True)
+                print(f"{job.path}: {result} (GPU {gpu}, {time.time() - started:.0f} s)", flush=True)
                 if result == "FAILED":
-                    failed.append(job.name)
+                    failed.append(job.path)
 
     gpus = [gpu.strip() for gpu in gpus or ["0"]]
     workers = [threading.Thread(target=worker, args=(gpu,)) for gpu in gpus for _ in range(per_gpu)]
@@ -389,8 +414,8 @@ def train_all(
         thread.start()
     for thread in workers:
         thread.join()
-    manifest = write_manifest(root)
-    print(f"{len(manifest)} models in {MANIFEST}; {len(failed)} failed")
-    for name in failed:
-        print(f"  FAILED: {name} (see {RUNS_DIR / name / 'train.log'})")
+    manifest = write_manifest(root, scheme)
+    print(f"{len(manifest)} models in {manifest_path(scheme)}; {len(failed)} failed")
+    for path in failed:
+        print(f"  FAILED: {path} (see {path / 'train.log'})")
     return not failed

@@ -1,10 +1,15 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from uqbench.clean import molecule_id
-from uqbench.split import nearest_in_other_subsets, split_frame, summarize
+from uqbench.split import nearest_in_other_subsets, random_subsets, scheme_parameters, split_frame, summarize
 
-PARAMETERS = {"n_subsets": 3, "similarity_report": [0.35, 0.7], "cutoff": 0.65, "fingerprint": {"radius": 2, "n_bits": 2048}}
+PARAMETERS = {
+    "scheme": "cluster", "n_subsets": 3, "similarity_report": [0.35, 0.7], "cutoff": 0.65,
+    "fingerprint": {"radius": 2, "n_bits": 2048},
+}  # fmt: skip
+RANDOM = {key: value for key, value in PARAMETERS.items() if key != "cutoff"} | {"scheme": "random", "seed": 0}
 
 # Three families of close analogues plus unrelated molecules.
 SMILES = [
@@ -84,3 +89,36 @@ def test_stereoisomers_share_a_cluster():
 def test_summary_counts_empty_subsets():
     split = pd.DataFrame({"id": ["a", "b"], "cluster": [0, 0], "subset": [0, 0], "nearest_other_subset": [0.0, 0.0]})
     assert summarize("tiny", split, PARAMETERS)["smallest_subset"] == 0
+
+
+def test_random_partition_is_balanced_and_does_not_depend_on_input_order():
+    first = split_frame(molecules(), RANDOM)
+    second = split_frame(molecules().sample(frac=1, random_state=0), RANDOM)
+    pd.testing.assert_frame_equal(first, second)
+    assert list(first.columns) == ["id", "subset", "nearest_other_subset"]
+    sizes = first["subset"].value_counts()
+    assert sizes.max() - sizes.min() <= 1 and len(sizes) == 3
+
+
+def test_random_partition_depends_on_the_seed():
+    assert not np.array_equal(random_subsets(100, 10, 0), random_subsets(100, 10, 1))
+    assert np.array_equal(random_subsets(100, 10, 0), random_subsets(100, 10, 0))
+
+
+def test_random_summary_has_no_cluster_columns():
+    report = summarize("example", split_frame(molecules(), RANDOM), RANDOM)
+    assert "clusters" not in report and report["molecules"] == len(SMILES)
+
+
+def test_scheme_parameters():
+    config = {
+        "schemes": ["cluster", "random"], "n_subsets": 10, "similarity_report": [0.35],
+        "fingerprint": {"radius": 2, "n_bits": 2048}, "cluster": {"cutoff": 0.65}, "random": {"seed": 0},
+    }  # fmt: skip
+    assert scheme_parameters(config, "random") == {
+        "n_subsets": 10, "fingerprint": {"radius": 2, "n_bits": 2048}, "similarity_report": [0.35],
+        "scheme": "random", "seed": 0,
+    }  # fmt: skip
+    assert scheme_parameters(config, "cluster")["cutoff"] == 0.65
+    with pytest.raises(ValueError):
+        scheme_parameters(config, "scaffold")

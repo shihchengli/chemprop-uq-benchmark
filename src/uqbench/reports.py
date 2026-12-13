@@ -1,10 +1,11 @@
 """Report files: one small file per dataset, and a summary assembled from them.
 
 A stage that works on one dataset at a time writes that dataset's report row
-to its own file (``data/reports/<stage>/<dataset>.csv``), so that datasets can
-be processed independently and in parallel. The summary of a stage
-(``data/reports/<stage>_summary.csv``) is put together from those files and
-holds nothing more than they do.
+to its own file (``data/reports/<stage>/<dataset>.csv``, or under
+``data/reports/<scheme>`` for a stage done once per split scheme), so that
+datasets can be processed independently and in parallel. The summary of a
+stage (``<stage>_summary.csv`` next to that directory) is put together from
+those files and holds nothing more than they do.
 
 Files are written only when their content would change. A file that is redone
 with the same content keeps its modification time, and nothing that depends
@@ -73,10 +74,11 @@ def summary_has(root: Path, directory: Path, summary: Path, name: str) -> bool:
 
 
 def write_summaries(root: Path) -> None:
-    """Assemble the summary reports of the cleanup and partition stages."""
+    """Assemble the summary reports of the cleanup stage and of the partitions of every scheme."""
     from .config import REPORT_DIR, REPORT_FILE, load_config
-    from .split import SPLIT_REPORT, SPLIT_REPORT_DIR
+    from .split import load_split_parameters, split_report, split_report_dir
 
     order = list(load_config(root)["datasets"])
     write_summary(root, REPORT_DIR, REPORT_FILE, order)
-    write_summary(root, SPLIT_REPORT_DIR, SPLIT_REPORT, order)
+    for scheme in load_split_parameters(root)["schemes"]:
+        write_summary(root, split_report_dir(scheme), split_report(scheme), order)
