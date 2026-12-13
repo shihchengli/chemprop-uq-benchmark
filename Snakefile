@@ -326,12 +326,13 @@ rule metric_tables:
 
 
 def figure_inputs(wildcards):
-    """What a figure is drawn from: the metric table, or the prediction files of its datasets."""
+    """What a figure is drawn from: the metric table, the prediction files of its datasets, or both."""
     table = figure_code.metric_table(wildcards.figure)
-    if table:
-        return [f"results/{wildcards.scheme}/metrics_{table}.csv"]
-    datasets = figure_code.figure_datasets(wildcards.figure)
-    return expand(f"predictions/{wildcards.scheme}/{{dataset}}/repeat_{{repeat}}.csv", dataset=datasets, repeat=REPEATS)
+    inputs = [f"results/{wildcards.scheme}/metrics_{table}.csv"] if table else []
+    if figure_code.reads_predictions(wildcards.figure):
+        datasets = figure_code.figure_datasets(wildcards.figure)
+        inputs += expand(f"predictions/{wildcards.scheme}/{{dataset}}/repeat_{{repeat}}.csv", dataset=datasets, repeat=REPEATS)
+    return inputs
 
 
 rule figure:

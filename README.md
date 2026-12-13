@@ -312,7 +312,7 @@ installed, Liberation Sans is used, which has the same letter widths.
 |---|---|
 | `rmse_<group>`, `cal_<group>` | confidence curves and calibration curves of the methods; groups `lower-N`, `higher-N`, `tdc`, `adme`, `qm9_co_training` |
 | `rmse_<group>_conformal`, `cal_<group>_conformal` | the same for CQR at the manuscript's levels (68.27%, 90%, 95%; `figure_alphas` in `config/analysis.yaml`), each where the dataset has it |
-| `coverage_<group>` | observed against nominal coverage at every trained level, without a normal approximation for QR and CQR (from `results/<scheme>/metrics_interval.csv`) |
+| `coverage_<group>` | observed against nominal coverage of the uncalibrated methods, from (0, 0) to (1, 1): continuous for the variance methods (central normal intervals, from the predictions), and at the trained levels for QR, without a normal approximation (from `results/<scheme>/metrics_interval.csv`) |
 | `rmse_1`, `spmn_1`, `auce_1`, `ence_1`, `nll_1` and `..._2` | bar charts per dataset and method, from `results/<scheme>/metrics_sigma.csv` |
 | `fig_s1_cqr_uncertainty_distribution_alpha_0.3` | distributions of the CQR uncertainty |
 

@@ -112,9 +112,11 @@ def test_coverage_is_averaged_over_draws_per_level(tmp_path):
     (tmp_path / figures.results_dir("random")).mkdir(parents=True)
     pd.DataFrame(rows).to_csv(tmp_path / figures.results_dir("random") / "metrics_interval.csv", index=False)
     values = figures.coverage_values(tmp_path, "tdc", "random")
-    assert set(values["method"]) == set(BENCHMARK)
+    assert set(values["method"]) == {"QR"}
     assert values["coverage"].tolist() == pytest.approx([0.5] * len(values))  # draws averaged, shift left out
-    ppbr = values[(values["panel"] == "PPBR") & (values["method"] == "CQR")]
+    ppbr = values[(values["panel"] == "PPBR") & (values["method"] == "QR")]
     assert sorted(ppbr["nominal"].unique()) == pytest.approx([0.5, 0.9])
     assert figures.metric_table("coverage_tdc") == "interval" and figures.metric_table("auce_1") == "sigma"
     assert figures.metric_table("cal_tdc") is None
+    assert figures.reads_predictions("coverage_tdc") and figures.reads_predictions("cal_tdc")
+    assert not figures.reads_predictions("auce_1")

@@ -38,12 +38,13 @@ Kinds of figure
         (``config/analysis.yaml``); a level that a dataset has no quantile
         model for is left out of its panel.
     ``coverage_<group>``
-        Coverage curves without a normal approximation: at each level the
-        quantile models were trained at, the fraction of test values inside
-        the interval, against the nominal coverage 1 - alpha. QR and CQR use
-        their own intervals; the other methods (as given by the model) the
-        central normal interval of that probability. From
-        ``results/<scheme>/metrics_interval.csv``; each dataset shows the
+        Coverage curves of the uncalibrated methods: the fraction of test
+        values inside the interval against its nominal coverage, from (0, 0)
+        to (1, 1). The variance methods use the central normal interval of
+        every coverage of ``LEVELS`` (continuous curves, from the prediction
+        files); QR uses the intervals of its own models, without a normal
+        approximation, at the levels it was trained at (markers, from
+        ``results/<scheme>/metrics_interval.csv``); each dataset shows the
         levels it has.
     ``<measure>_1``, ``<measure>_2``
         Bars per dataset and method, from ``results/<scheme>/metrics_sigma.csv``. RMSE
@@ -190,6 +191,11 @@ def figure_datasets(name: str) -> list[str]:
     else:
         panels = GROUPS["lower-N"]
     return list(dict.fromkeys(dataset for _, dataset, _ in panels))
+
+
+def reads_predictions(name: str) -> bool:
+    """Whether a figure is drawn (also) from the prediction files of its datasets."""
+    return not isinstance(FIGURES[name], Bars)
 
 
 def metric_table(name: str) -> str | None:
@@ -523,11 +529,7 @@ def distribution_figure(root: Path, name: str, scheme: str) -> list[Path]:
 
 
 # name in the figures -> (method, calibration) in the interval table
-COVERAGE_METHODS = {
-    **{label: (method, "raw") for label, method in VARIANCE_METHODS.items()},
-    "CQR": ("quantile", "conformal"),
-    "QR": ("quantile", "raw"),
-}
+COVERAGE_METHODS = {"QR": ("quantile", "raw")}
 
 
 def coverage_values(root: Path, group: str, scheme: str) -> pd.DataFrame:
@@ -547,7 +549,8 @@ def coverage_values(root: Path, group: str, scheme: str) -> pd.DataFrame:
 
 
 def coverage_figure(root: Path, name: str, scheme: str) -> list[Path]:
-    """Draw coverage curves: observed against nominal coverage at the trained levels."""
+    """Draw coverage curves: observed against nominal coverage, continuous for the variance methods
+    and at the trained levels for QR."""
     figure = FIGURES[name]
     plt = use_original_style()
     values = coverage_values(root, figure.group, scheme)
@@ -556,16 +559,23 @@ def coverage_figure(root: Path, name: str, scheme: str) -> list[Path]:
     rows = int(np.ceil(len(panels) / columns))
     fig, axes = plt.subplots(rows, columns, figsize=(6 * columns, 6 * rows), squeeze=False)
     numbers = []
-    for position, (title, _, _) in enumerate(panels):
+    for position, (title, dataset, target) in enumerate(panels):
         row, column = divmod(position, columns)
         ax = axes[row][column]
-        for label in BENCHMARK:
-            part = values[(values["panel"] == title) & (values["method"] == label)]
-            nominal = np.sort(part["nominal"].unique())
-            per_repeat = part.pivot(index="repeat", columns="nominal", values="coverage")[nominal].to_numpy()
+        curves = panel_curves(root, "cal", dataset, target, tuple(VARIANCE_METHODS), {}, scheme)
+        for label in (*VARIANCE_METHODS, "QR"):
+            if label == "QR":
+                part = values[(values["panel"] == title) & (values["method"] == label)]
+                trained = np.sort(part["nominal"].unique())
+                per_repeat = part.pivot(index="repeat", columns="nominal", values="coverage")[trained].to_numpy()
+                ends = np.ones((len(per_repeat), 1))
+                per_repeat = np.hstack([0 * ends, per_repeat, ends])  # the extremes (0, 0) and (1, 1)
+                nominal = np.array([0.0, *trained, 1.0])
+                style = {"linestyle": "--", "marker": "o", "markersize": 6}
+            else:
+                per_repeat, nominal, style = curves[label], LEVELS, {}
             mean, half_width = mean_and_interval(per_repeat)
-            style = {"linestyle": "--"} if label == "QR" else {}
-            ax.plot(nominal, mean, marker="o", markersize=5, label=label, linewidth=2, color=COLORS[label], **style)
+            ax.plot(nominal, mean, label=label, linewidth=2, color=COLORS[label], **style)
             ax.fill_between(nominal, mean - half_width, mean + half_width, alpha=0.2, edgecolor=None, color=COLORS[label])
             numbers.append(pd.DataFrame({"panel": title, "method": label, "nominal": nominal, "mean": mean, "half_width": half_width}))
         ax.plot([0, 1], [0, 1], "k--", linewidth=1)
