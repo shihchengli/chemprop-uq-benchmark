@@ -190,13 +190,13 @@ cannot influence a model. Every subset is held back in exactly one repeat.
 For every dataset and repeat, these models are trained (see
 [`config/training.yaml`](config/training.yaml)): an ensemble of 5, MC dropout
 (rate 0.1), mean-variance estimation, evidential regression (regularization
-0.2), and one quantile regression model per level, from 20% to 95% coverage
-(alpha = 0.8, 0.6, 0.4, 0.3173, 0.2, 0.1 and 0.05). Alpha = 0.3173, the interval of one standard deviation on each side, is
+0.2), and one quantile regression model per level, from 20% to 99% coverage
+(alpha = 0.8, 0.6, 0.4, 0.3173, 0.2, 0.1, 0.05 and 0.01). Alpha = 0.3173, the interval of one standard deviation on each side, is
 trained for every dataset. Any other level is trained only for the datasets
 whose calibration sets (about a tenth of the data points) are expected to have
 at least 5 molecules on each side of its conformal quantile:
 min(alpha, 1 - alpha) x (n_cal + 1) >= 5. The smallest datasets therefore have
-fewer levels: rPPB and hPPB have 40%, 60% and 68.27%, and FreeSolv has no 95%. Everything else is Chemprop's default
+fewer levels: rPPB and hPPB have 40%, 60% and 68.27%, and FreeSolv has no 95%; only QM9, QM9-dipole, Enamine, LD50 and QM7 (5,000 data points or more) have 99%. Everything else is Chemprop's default
 (version 2.3.1, atom featurizer `V2`), with 100 epochs. Seeds are derived from
 the name of the model, so a rerun starts from the same state. Datasets that mix
 species give the species columns to the models as extra inputs.

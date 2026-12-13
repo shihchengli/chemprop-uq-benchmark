@@ -43,7 +43,7 @@ methods:
   quantile:
     task: regression-quantile
     options: {loss-function: quantile}
-    # One model per level, from 20% to 95% coverage. 0.3173 is the interval
+    # One model per level, from 20% to 99% coverage. 0.3173 is the interval
     # of one standard deviation on each side (68.27%), used when quantile
     # intervals are compared with standard deviations; it is trained for
     # every dataset (`always`). Any other level is trained for a dataset only
@@ -52,7 +52,7 @@ methods:
     #   min(alpha, 1 - alpha) * (n_cal + 1) >= min_outside,
     # with n_cal the data points of the cleaned dataset divided by 10 (the
     # calibration set is half of the 20% held back, or one held-back subset).
-    alphas: [0.8, 0.6, 0.4, 0.3173, 0.2, 0.1, 0.05]
+    alphas: [0.8, 0.6, 0.4, 0.3173, 0.2, 0.1, 0.05, 0.01]
     always: [0.3173]
     min_outside: 5
 
