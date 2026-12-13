@@ -187,11 +187,18 @@ the other seven subsets are the training set (70%). Chemprop is given a file
 with only the training and validation molecules, so the held-back molecules
 cannot influence a model. Every subset is held back in exactly one repeat.
 
-For every dataset and repeat, 11 models are trained (see
+For every dataset and repeat, these models are trained (see
 [`config/training.yaml`](config/training.yaml)): an ensemble of 5, MC dropout
 (rate 0.1), mean-variance estimation, evidential regression (regularization
-0.2), and quantile regression at alpha = 0.3173 (the interval of one standard
-deviation on each side), 0.1 and 0.05. Everything else is Chemprop's default
+0.2), and one quantile regression model per level, from 1% to 99% coverage
+(alpha = 0.99, 0.95, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3173, 0.2, 0.1, 0.05 and
+0.01). Alpha = 0.3173, the interval of one standard deviation on each side, is
+trained for every dataset. Any other level is trained only for the datasets
+whose calibration sets (about a tenth of the data points) are expected to have
+at least 5 molecules on each side of its conformal quantile:
+min(alpha, 1 - alpha) x (n_cal + 1) >= 5. The smallest datasets therefore have
+fewer levels (rPPB and hPPB only 30% to 68.27%), and only QM7, LD50, Enamine and
+QM9 have 1% and 99%. Everything else is Chemprop's default
 (version 2.3.1, atom featurizer `V2`), with 100 epochs. Seeds are derived from
 the name of the model, so a rerun starts from the same state. Datasets that mix
 species give the species columns to the models as extra inputs.
@@ -227,7 +234,7 @@ uv run uqbench predict --dry-run                # list the repeats to predict
 uv run uqbench predict --gpus 0,1,2,3,4,5,6     # everything; resumes where it stopped
 ```
 
-For every dataset and repeat, the held-back molecules are given to the 11
+For every dataset and repeat, the held-back molecules are given to all its
 trained models, and the raw outputs are written to
 `predictions/<scheme>/<dataset>/repeat_<r>.csv` (not under version control): the
 prediction of each ensemble member, the mean and variance of 10 predictions
@@ -306,7 +313,8 @@ installed, Liberation Sans is used, which has the same letter widths.
 | Files | Figure |
 |---|---|
 | `rmse_<group>`, `cal_<group>` | confidence curves and calibration curves of the methods; groups `lower-N`, `higher-N`, `tdc`, `adme`, `qm9_co_training` |
-| `rmse_<group>_conformal`, `cal_<group>_conformal` | the same for CQR at each level the quantile models were trained at |
+| `rmse_<group>_conformal`, `cal_<group>_conformal` | the same for CQR at the manuscript's levels (68.27%, 90%, 95%; `figure_alphas` in `config/analysis.yaml`), each where the dataset has it |
+| `coverage_<group>` | observed against nominal coverage at every trained level, without a normal approximation for QR and CQR (from `results/<scheme>/metrics_interval.csv`) |
 | `rmse_1`, `spmn_1`, `auce_1`, `ence_1`, `nll_1` and `..._2` | bar charts per dataset and method, from `results/<scheme>/metrics_sigma.csv` |
 | `fig_s1_cqr_uncertainty_distribution_alpha_0.3` | distributions of the CQR uncertainty |
 

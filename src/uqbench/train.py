@@ -109,15 +109,41 @@ def subset_roles(repeat: int, n_subsets: int) -> dict[int, str]:
     return roles
 
 
-def model_variants(training: dict) -> list[tuple[str, str, dict]]:
-    """Return (model name, task, options) for every model trained per dataset and repeat."""
+def calibration_size(data_points: int) -> int:
+    """The size of a calibration set: half of the two held-back subsets, about a tenth of the data points."""
+    return data_points // 10
+
+
+def usable_alphas(spec: dict, data_points: int | None) -> list[float]:
+    """Return the levels of a method trained for a dataset with this many data points (all if None).
+
+    A level is kept if at least ``min_outside`` molecules of a calibration set
+    are expected on each side of its conformal quantile, or if it is listed
+    under ``always``.
+    """
+    if data_points is None:
+        return list(spec["alphas"])
+    n = calibration_size(data_points)
+    minimum = spec.get("min_outside", 0)
+    always = set(spec.get("always", []))
+    return [alpha for alpha in spec["alphas"] if alpha in always or min(alpha, 1 - alpha) * (n + 1) >= minimum]
+
+
+def model_variants(training: dict, data_points: int | None = None) -> list[tuple[str, str, dict]]:
+    """Return (model name, task, options) for every model trained per dataset and repeat.
+
+    With ``data_points`` (of the cleaned dataset), the levels of the quantile
+    models are those this dataset can support (:func:`usable_alphas`);
+    without, all levels.
+    """
     variants = []
     for method, spec in training["methods"].items():
         options = dict(spec.get("options", {}))
         if "members" in spec:
             variants += [(f"{method}_{member}", spec["task"], options) for member in range(spec["members"])]
         elif "alphas" in spec:
-            variants += [(f"{method}_{alpha}", spec["task"], options | {"alpha": alpha}) for alpha in spec["alphas"]]
+            alphas = usable_alphas(spec, data_points)
+            variants += [(f"{method}_{alpha}", spec["task"], options | {"alpha": alpha}) for alpha in alphas]
         else:
             variants.append((method, spec["task"], options))
     return variants
@@ -136,12 +162,20 @@ def list_jobs(
     if unknown:
         raise ValueError(f"not trained by this stage: {', '.join(unknown)}")
     common = training.get("chemprop_options", {}) | {"epochs": training["epochs"]}
+    points = dataset_sizes(root)
     return [
         Job(dataset, repeat, model, task, tuple((key, str(value)) for key, value in (common | options).items()), scheme)
         for dataset in datasets or split
         for repeat in (range(training["repeats"]) if repeats is None else repeats)
-        for model, task, options in model_variants(training)
+        for model, task, options in model_variants(training, points[dataset])
     ]
+
+
+def dataset_sizes(root: Path) -> dict[str, int]:
+    """The number of data points of every cleaned dataset, from its cleanup report."""
+    from .config import REPORT_DIR
+
+    return {name: int(row["data_points"]) for name, row in read_rows(root, REPORT_DIR).items()}
 
 
 def fold_frame(molecules: pd.DataFrame, split: pd.DataFrame, repeat: int, n_subsets: int) -> pd.DataFrame:

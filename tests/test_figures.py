@@ -97,3 +97,24 @@ def test_bars_average_draws_and_normalize_rmse(tmp_path):
     assert len(hlm) == 10  # 5 methods x 2 repeats, draws averaged
     assert hlm["values"].mean() == pytest.approx(1.0)
     assert hlm.loc[hlm["method"] == "CQR", "values"].iloc[0] == pytest.approx(6.5 / 2.5)
+
+
+def test_coverage_is_averaged_over_draws_per_level(tmp_path):
+    rows = []
+    for _, dataset, _ in figures.GROUPS["tdc"]:
+        alphas = [0.5, 0.1] if dataset == "ppbr" else [0.5]  # datasets differ in their levels
+        for method, kind in figures.COVERAGE_METHODS.values():
+            for alpha in alphas:
+                for repeat in range(2):
+                    for draw in range(2):
+                        rows.append({"dataset": dataset, "target": "y", "repeat": repeat, "protocol": "exchangeable", "draw": draw, "method": method, "calibration": kind, "alpha": alpha, "coverage": 0.4 + 0.2 * draw})
+                        rows.append(rows[-1] | {"protocol": "shift", "coverage": 0.0})
+    (tmp_path / figures.results_dir("random")).mkdir(parents=True)
+    pd.DataFrame(rows).to_csv(tmp_path / figures.results_dir("random") / "metrics_interval.csv", index=False)
+    values = figures.coverage_values(tmp_path, "tdc", "random")
+    assert set(values["method"]) == set(BENCHMARK)
+    assert values["coverage"].tolist() == pytest.approx([0.5] * len(values))  # draws averaged, shift left out
+    ppbr = values[(values["panel"] == "PPBR") & (values["method"] == "CQR")]
+    assert sorted(ppbr["nominal"].unique()) == pytest.approx([0.5, 0.9])
+    assert figures.metric_table("coverage_tdc") == "interval" and figures.metric_table("auce_1") == "sigma"
+    assert figures.metric_table("cal_tdc") is None

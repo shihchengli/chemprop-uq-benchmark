@@ -88,7 +88,21 @@ def test_configured_quantile_and_evidential_models_name_their_loss():
     for name, options in variants.items():
         if "alpha" in options or "v-kl" in options:
             assert "loss-function" in options, name  # Chemprop ignores alpha and v-kl otherwise
-    assert {name for name in variants if name.startswith("quantile")} == {"quantile_0.3173", "quantile_0.1", "quantile_0.05"}
+    assert {"quantile_0.3173", "quantile_0.1", "quantile_0.05"} <= {name for name in variants if name.startswith("quantile")}
+
+
+def test_quantile_levels_depend_on_the_size_of_the_dataset():
+    from uqbench.train import usable_alphas
+
+    spec = {"alphas": [0.99, 0.9, 0.5, 0.3173, 0.1, 0.05, 0.01], "always": [0.3173], "min_outside": 5}
+    assert usable_alphas(spec, None) == spec["alphas"]
+    # 168 data points: calibration sets of 16; min(alpha, 1 - alpha) x 17 >= 5 only near the middle.
+    assert usable_alphas(spec, 168) == [0.5, 0.3173]
+    # 1117: 111 molecules; 0.05 x 112 = 5.6 is kept, 0.01 x 112 = 1.12 is not.
+    assert usable_alphas(spec, 1117) == [0.9, 0.5, 0.3173, 0.1, 0.05]
+    assert usable_alphas(spec, 6830) == spec["alphas"]
+    names = [name for name, _, _ in model_variants(TRAINING, 168)]
+    assert names == ["ensemble_0", "ensemble_1", "dropout", "quantile_0.3173", "quantile_0.1"]  # no min_outside: all kept
 
 
 def test_number_of_targets_is_read_from_the_log():

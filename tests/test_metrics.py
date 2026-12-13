@@ -145,3 +145,10 @@ def test_tables_are_assembled_from_the_files_of_the_repeats(tmp_path, monkeypatc
     summary = pd.read_csv(reports / "metrics_sigma_summary.csv")
     assert summary["rmse_mean"].tolist() == [1.5, 1.0] and summary["repeats"].tolist() == [2, 1]
     assert len(pd.read_csv(reports / "metrics_interval_summary.csv")) == 2
+
+
+def test_quantile_levels_are_read_from_the_prediction_columns():
+    from uqbench.metrics import quantile_levels
+
+    columns = ["id", "y", "quantile_0.3173_lower", "quantile_0.3173_upper", "quantile_0.05_lower", "quantile_0.05_upper", "mve_mean"]
+    assert quantile_levels(pd.DataFrame(columns=columns)) == [0.05, 0.3173]

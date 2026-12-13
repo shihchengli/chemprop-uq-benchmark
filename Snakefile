@@ -29,7 +29,7 @@ from uqbench import figures as figure_code
 from uqbench.metrics import FORMAT as METRICS_FORMAT, load_analysis
 from uqbench.predict import FORMAT as PREDICTION_FORMAT
 from uqbench.split import load_split_parameters, scheme_parameters
-from uqbench.train import load_training, model_variants
+from uqbench.train import dataset_sizes, load_training, model_variants
 
 ROOT = Path(workflow.basedir)
 CONFIG = load_config(ROOT)
@@ -41,8 +41,13 @@ SCHEMES = SPLITS["schemes"]
 TRAINING = load_training(ROOT)
 REPEATS = list(range(TRAINING["repeats"]))
 COMMON_OPTIONS = TRAINING.get("chemprop_options", {}) | {"epochs": TRAINING["epochs"]}
-# Every model trained for a dataset and repeat: name -> task and options.
+# Every model that can be trained for a dataset and repeat: name -> task and options.
 MODELS = {name: {"task": task, "options": COMMON_OPTIONS | options} for name, task, options in model_variants(TRAINING)}
+# The models of each dataset: the quantile levels depend on its size (config/training.yaml).
+SIZES = dataset_sizes(ROOT)
+DATASET_MODELS = {
+    dataset: [name for name, _, _ in model_variants(TRAINING, SIZES[dataset])] for dataset in PARTITIONED
+}
 # Source files that are downloaded (the others are kept in the repository).
 DOWNLOADS = {source["filename"]: name for name, source in SOURCES.items() if "path" not in source}
 
@@ -239,8 +244,20 @@ rule predict:
         cleaned,
         partition,
         held_back,
-        records=expand("runs/{{scheme}}/{{dataset}}/repeat_{{repeat}}/{model}/job.json", model=MODELS),
-        models=expand("runs/{{scheme}}/{{dataset}}/repeat_{{repeat}}/{model}/model_0/best.pt", model=MODELS),
+        records=lambda w: expand(
+            "runs/{scheme}/{dataset}/repeat_{repeat}/{model}/job.json",
+            scheme=w.scheme,
+            dataset=w.dataset,
+            repeat=w.repeat,
+            model=DATASET_MODELS[w.dataset],
+        ),
+        models=lambda w: expand(
+            "runs/{scheme}/{dataset}/repeat_{repeat}/{model}/model_0/best.pt",
+            scheme=w.scheme,
+            dataset=w.dataset,
+            repeat=w.repeat,
+            model=DATASET_MODELS[w.dataset],
+        ),
     output:
         table="predictions/{scheme}/{dataset}/repeat_{repeat}.csv",
         record="predictions/{scheme}/{dataset}/repeat_{repeat}.json",
@@ -258,9 +275,12 @@ rule predict:
 rule manifests:
     """List the finished models and the prediction files of a scheme."""
     input:
-        expand(
-            "runs/{{scheme}}/{dataset}/repeat_{repeat}/{model}/job.json", dataset=PARTITIONED, repeat=REPEATS, model=MODELS
-        ),
+        [
+            f"runs/{{scheme}}/{dataset}/repeat_{repeat}/{model}/job.json"
+            for dataset in PARTITIONED
+            for repeat in REPEATS
+            for model in DATASET_MODELS[dataset]
+        ],
         expand("predictions/{{scheme}}/{dataset}/repeat_{repeat}.json", dataset=PARTITIONED, repeat=REPEATS),
     output:
         "data/reports/{scheme}/training_manifest.csv",
@@ -281,8 +301,7 @@ rule evaluate:
         interval="results/{scheme}/metrics/{dataset}/repeat_{repeat}_interval.csv",
     params:
         format=METRICS_FORMAT,
-        analysis=load_analysis(ROOT),
-        alphas=TRAINING["methods"]["quantile"]["alphas"],
+        analysis={key: value for key, value in load_analysis(ROOT).items() if key != "figure_alphas"},
     shell:
         "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 "
         "uqbench --scheme {wildcards.scheme} metrics-job {wildcards.dataset} {wildcards.repeat}"
@@ -308,8 +327,9 @@ rule metric_tables:
 
 def figure_inputs(wildcards):
     """What a figure is drawn from: the metric table, or the prediction files of its datasets."""
-    if figure_code.reads_metric_table(wildcards.figure):
-        return [f"results/{wildcards.scheme}/metrics_sigma.csv"]
+    table = figure_code.metric_table(wildcards.figure)
+    if table:
+        return [f"results/{wildcards.scheme}/metrics_{table}.csv"]
     datasets = figure_code.figure_datasets(wildcards.figure)
     return expand(f"predictions/{wildcards.scheme}/{{dataset}}/repeat_{{repeat}}.csv", dataset=datasets, repeat=REPEATS)
 
@@ -326,7 +346,6 @@ rule figure:
         format=figure_code.FORMAT,
         figure=lambda wildcards: str(figure_code.FIGURES[wildcards.figure]),
         analysis=load_analysis(ROOT),
-        alphas=TRAINING["methods"]["quantile"]["alphas"],
     wildcard_constraints:
         figure="|".join(re.escape(name) for name in figure_code.FIGURES),
     shell:

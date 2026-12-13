@@ -34,8 +34,17 @@ Kinds of figure
         Calibration curves: for p = 0.01, ..., 0.99, the fraction of test
         values within the central normal interval of probability p.
     ``..._conformal``
-        The same two kinds for CQR at each level the quantile models were
-        trained at.
+        The same two kinds for CQR at the levels of ``figure_alphas``
+        (``config/analysis.yaml``); a level that a dataset has no quantile
+        model for is left out of its panel.
+    ``coverage_<group>``
+        Coverage curves without a normal approximation: at each level the
+        quantile models were trained at, the fraction of test values inside
+        the interval, against the nominal coverage 1 - alpha. QR and CQR use
+        their own intervals; the other methods (as given by the model) the
+        central normal interval of that probability. From
+        ``results/<scheme>/metrics_interval.csv``; each dataset shows the
+        levels it has.
     ``<measure>_1``, ``<measure>_2``
         Bars per dataset and method, from ``results/<scheme>/metrics_sigma.csv``. RMSE
         is divided by its mean over the methods and repeats of the dataset.
@@ -54,7 +63,15 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .metrics import conformal_quantile, draws, load_analysis, mean_and_variance, normal_quantile, results_dir
+from .metrics import (
+    conformal_quantile,
+    draws,
+    load_analysis,
+    mean_and_variance,
+    normal_quantile,
+    quantile_levels,
+    results_dir,
+)
 from .predict import predictions_file
 from .split import DEFAULT_SCHEME
 from .train import load_training
@@ -62,7 +79,7 @@ from .train import load_training
 FIGURES_DIR = Path("figures")
 # Raise this number when the figures change, so that the workflow (Snakefile)
 # draws them again.
-FORMAT = 1
+FORMAT = 2
 CUTOFFS = np.arange(0, 1, 0.02)
 LEVELS = np.arange(101) / 100
 CONFIDENCE = 0.95
@@ -117,6 +134,14 @@ class Curves:
 
 
 @dataclass(frozen=True)
+class Coverage:
+    """A figure of coverage curves from the trained quantile levels, one panel per task."""
+
+    group: str
+    columns: int = 4
+
+
+@dataclass(frozen=True)
 class Bars:
     """A bar chart of one measure, per dataset and method."""
 
@@ -125,7 +150,7 @@ class Bars:
     headroom: float  # fraction of the axis range added above the bars, for the legend
 
 
-FIGURES: dict[str, Curves | Bars | str] = {
+FIGURES: dict[str, Curves | Coverage | Bars | str] = {
     "rmse_lower-N": Curves("rmse", "lower-N", columns=2),
     "cal_lower-N": Curves("cal", "lower-N", columns=2),
     "rmse_lower-N_conformal": Curves("rmse", "lower-N", levels=True, columns=2),
@@ -147,13 +172,18 @@ FIGURES: dict[str, Curves | Bars | str] = {
     **{f"{measure}_1": Bars(measure, "1", 0.35) for measure in BAR_MEASURES},
     **{f"{measure}_2": Bars(measure, "2", 0.4) for measure in BAR_MEASURES},
     DISTRIBUTION: "distribution",
+    "coverage_lower-N": Coverage("lower-N", columns=2),
+    "coverage_higher-N": Coverage("higher-N"),
+    "coverage_tdc": Coverage("tdc"),
+    "coverage_adme": Coverage("adme", columns=3),
+    "coverage_qm9_co_training": Coverage("qm9_co_training"),
 }
 
 
 def figure_datasets(name: str) -> list[str]:
     """The datasets a figure is drawn from."""
     figure = FIGURES[name]
-    if isinstance(figure, Curves):
+    if isinstance(figure, (Curves, Coverage)):
         panels = GROUPS[figure.group]
     elif isinstance(figure, Bars):
         panels = BAR_GROUPS[figure.group]
@@ -162,9 +192,10 @@ def figure_datasets(name: str) -> list[str]:
     return list(dict.fromkeys(dataset for _, dataset, _ in panels))
 
 
-def reads_metric_table(name: str) -> bool:
-    """Whether a figure is drawn from the metric table (the others are drawn from the prediction files)."""
-    return isinstance(FIGURES[name], Bars)
+def metric_table(name: str) -> str | None:
+    """The metric table a figure is drawn from (``sigma`` or ``interval``), or None for the prediction files."""
+    figure = FIGURES[name]
+    return "sigma" if isinstance(figure, Bars) else "interval" if isinstance(figure, Coverage) else None
 
 
 def level_label(alpha: float) -> str:
@@ -317,8 +348,8 @@ def curves_figure(root: Path, name: str, scheme: str) -> list[Path]:
     """Draw a figure of confidence or calibration curves."""
     figure = FIGURES[name]
     plt = use_original_style()
-    alphas = sorted(float(alpha) for alpha in load_training(root)["methods"]["quantile"]["alphas"])
     if figure.levels:
+        alphas = sorted(float(alpha) for alpha in load_analysis(root)["figure_alphas"])
         levels = {level_label(alpha): alpha for alpha in alphas}
         labels = tuple(levels)
         colors = {label: f"C{position}" for position, label in enumerate(labels)}
@@ -336,7 +367,11 @@ def curves_figure(root: Path, name: str, scheme: str) -> list[Path]:
     for position, (title, dataset, target) in enumerate(panels):
         row, column = divmod(position, columns)
         ax = axes[row][column]
-        for label, values in panel_curves(root, figure.kind, dataset, target, labels, levels, scheme).items():
+        shown = labels
+        if figure.levels:  # only the levels this dataset has quantile models for
+            available = quantile_levels(load_predictions(root, dataset, 0, scheme))
+            shown = tuple(label for label in labels if levels[label] in available)
+        for label, values in panel_curves(root, figure.kind, dataset, target, shown, levels, scheme).items():
             mean, half_width = mean_and_interval(values)
             ax.plot(x, mean, label=label, linewidth=2, color=colors[label])
             ax.fill_between(x, mean - half_width, mean + half_width, alpha=0.3, edgecolor=None, color=colors[label])
@@ -487,11 +522,72 @@ def distribution_figure(root: Path, name: str, scheme: str) -> list[Path]:
     return save(fig, root, name, pd.DataFrame(summary), scheme)
 
 
+# name in the figures -> (method, calibration) in the interval table
+COVERAGE_METHODS = {
+    **{label: (method, "raw") for label, method in VARIANCE_METHODS.items()},
+    "CQR": ("quantile", "conformal"),
+    "QR": ("quantile", "raw"),
+}
+
+
+def coverage_values(root: Path, group: str, scheme: str) -> pd.DataFrame:
+    """Return the coverage per panel, method, level and repeat, averaged over the draws of the repeat."""
+    table = pd.read_csv(root / results_dir(scheme) / "metrics_interval.csv")
+    table = table[table["protocol"] == "exchangeable"]
+    parts = []
+    for title, dataset, target in GROUPS[group]:
+        rows = table[(table["dataset"] == dataset) & ((table["target"] == target) if target else True)]
+        if rows["target"].nunique() != 1:
+            raise ValueError(f"{dataset}: expected the rows of one target in the interval table")
+        for label, (method, kind) in COVERAGE_METHODS.items():
+            chosen = rows[(rows["method"] == method) & (rows["calibration"] == kind)]
+            values = chosen.groupby(["alpha", "repeat"])["coverage"].mean().reset_index()
+            parts.append(values.assign(panel=title, method=label, nominal=1 - values["alpha"]))
+    return pd.concat(parts, ignore_index=True)[["panel", "method", "alpha", "nominal", "repeat", "coverage"]]
+
+
+def coverage_figure(root: Path, name: str, scheme: str) -> list[Path]:
+    """Draw coverage curves: observed against nominal coverage at the trained levels."""
+    figure = FIGURES[name]
+    plt = use_original_style()
+    values = coverage_values(root, figure.group, scheme)
+    panels = GROUPS[figure.group]
+    columns = min(len(panels), figure.columns)
+    rows = int(np.ceil(len(panels) / columns))
+    fig, axes = plt.subplots(rows, columns, figsize=(6 * columns, 6 * rows), squeeze=False)
+    numbers = []
+    for position, (title, _, _) in enumerate(panels):
+        row, column = divmod(position, columns)
+        ax = axes[row][column]
+        for label in BENCHMARK:
+            part = values[(values["panel"] == title) & (values["method"] == label)]
+            nominal = np.sort(part["nominal"].unique())
+            per_repeat = part.pivot(index="repeat", columns="nominal", values="coverage")[nominal].to_numpy()
+            mean, half_width = mean_and_interval(per_repeat)
+            style = {"linestyle": "--"} if label == "QR" else {}
+            ax.plot(nominal, mean, marker="o", markersize=5, label=label, linewidth=2, color=COLORS[label], **style)
+            ax.fill_between(nominal, mean - half_width, mean + half_width, alpha=0.2, edgecolor=None, color=COLORS[label])
+            numbers.append(pd.DataFrame({"panel": title, "method": label, "nominal": nominal, "mean": mean, "half_width": half_width}))
+        ax.plot([0, 1], [0, 1], "k--", linewidth=1)
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+        if row == rows - 1:
+            ax.set_xlabel("Nominal coverage", labelpad=10, fontsize=22)
+        if column == 0:
+            ax.set_ylabel("Observed coverage", labelpad=10, fontsize=22)
+            thicken(ax.legend(loc="upper left", frameon=False))
+        ax.set_title(title, pad=20, fontsize=26)
+    fig.tight_layout()
+    return save(fig, root, name, pd.concat(numbers, ignore_index=True), scheme)
+
+
 def draw_figure(root: Path, name: str, scheme: str = DEFAULT_SCHEME) -> list[Path]:
     """Draw one figure of a scheme. Return the files written."""
     figure = FIGURES[name]
     if isinstance(figure, Curves):
         return curves_figure(root, name, scheme)
+    if isinstance(figure, Coverage):
+        return coverage_figure(root, name, scheme)
     if isinstance(figure, Bars):
         return bars_figure(root, name, scheme)
     return distribution_figure(root, name, scheme)

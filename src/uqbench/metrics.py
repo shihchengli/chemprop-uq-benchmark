@@ -76,7 +76,7 @@ import yaml
 from .predict import fold_state, predictions_file
 from .reports import write_if_changed
 from .split import DEFAULT_SCHEME, scheme_reports_dir
-from .train import list_jobs, load_training
+from .train import list_jobs
 
 ANALYSIS_CONFIG = Path("config/analysis.yaml")
 RESULTS_DIR = Path("results")
@@ -115,6 +115,15 @@ def conformal_quantile(scores: np.ndarray, alpha: float) -> float:
     scores = np.sort(np.where(np.isnan(scores), np.inf, scores))
     rank = math.ceil((len(scores) + 1) * (1 - alpha))
     return math.inf if rank > len(scores) else float(scores[rank - 1])
+
+
+def quantile_levels(predictions: pd.DataFrame) -> list[float]:
+    """The levels (alpha) of the quantile models in a prediction file, from the widest interval to the narrowest.
+
+    The levels a dataset has depend on its size (see :func:`uqbench.train.usable_alphas`).
+    """
+    found = [float(name[len("quantile_") : -len("_lower")]) for name in predictions if name.startswith("quantile_") and name.endswith("_lower")]
+    return sorted(found)
 
 
 def mean_and_variance(table: pd.DataFrame, method: str) -> tuple[np.ndarray, np.ndarray]:
@@ -257,8 +266,8 @@ def evaluate_fold(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Evaluate every target, protocol and draw of one repeat of a dataset."""
     analysis = load_analysis(root)
-    alphas = [float(alpha) for alpha in load_training(root)["methods"]["quantile"]["alphas"]]
     predictions = pd.read_csv(root / predictions_file(scheme, dataset, repeat))
+    alphas = quantile_levels(predictions)
     sigma_rows, interval_rows = [], []
     for target, table in predictions.groupby("target", sort=False):
         table = table.reset_index(drop=True)
