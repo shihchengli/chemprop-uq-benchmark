@@ -1,0 +1,2 @@
+dataset,molecules,smallest_subset,largest_subset,median_nearest_other_subset,near_other_subset_0.35,near_other_subset_0.7,sha256
+solubility,2173,217,218,0.42,1545,156,e93344df70fb40ab5d3783e74dfb1c2d26e066bc7d248ce157f989b26c6d7031

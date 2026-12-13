@@ -1,0 +1,2 @@
+dataset,molecules,smallest_subset,largest_subset,median_nearest_other_subset,near_other_subset_0.35,near_other_subset_0.7,sha256
+qm9,133798,13379,13380,0.62963,133726,22482,7285d4f55e5783ba8f1948836dc78f239fbb98340b936c83d0cf2413136ab45f

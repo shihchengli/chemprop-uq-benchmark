@@ -1,0 +1,2 @@
+dataset,molecules,smallest_subset,largest_subset,median_nearest_other_subset,near_other_subset_0.35,near_other_subset_0.7,sha256
+lipo,4200,420,420,0.707107,3731,2160,16ea210834408136da41f26f08c4dec746c4f8b03ed5d06f06497359047e9f9f

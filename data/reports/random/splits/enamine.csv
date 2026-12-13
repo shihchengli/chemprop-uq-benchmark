@@ -1,0 +1,2 @@
+dataset,molecules,smallest_subset,largest_subset,median_nearest_other_subset,near_other_subset_0.35,near_other_subset_0.7,sha256
+enamine,49699,4969,4970,0.650794,49696,14007,f77eb7c51a6046fcd9fe654c2d53482aa72713decf849b3e0a256914c5e7625d
