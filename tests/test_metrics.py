@@ -152,3 +152,18 @@ def test_quantile_levels_are_read_from_the_prediction_columns():
 
     columns = ["id", "y", "quantile_0.3173_lower", "quantile_0.3173_upper", "quantile_0.05_lower", "quantile_0.05_upper", "mve_mean"]
     assert quantile_levels(pd.DataFrame(columns=columns)) == [0.05, 0.3173]
+
+
+def test_conformal_calibration_of_variance_methods_moves_the_interval_ends():
+    table = predictions()
+    _, calibration, test = next(draws(table, "exchangeable", 1, "example/repeat_0"))
+    y, sigma = table["y"].to_numpy(), np.sqrt(table["mve_var"].to_numpy())
+    for alpha in (0.3173, 0.1):  # the recipe of conformal quantile regression on the normal interval
+        z = normal_quantile(1 - alpha)
+        shift = conformal_quantile(np.maximum(-z * sigma - y, y - z * sigma)[calibration], alpha)
+        assert np.mean(np.abs(y[test]) <= z * sigma[test] + shift) == pytest.approx(0.9 if alpha == 0.1 else 0.6827, abs=0.04)
+    _, interval_rows = evaluate_draw(table, calibration, test, [0.3173, 0.1], 0.3173, 50)
+    widths = {row["method"]: row["mean_width"] for row in interval_rows if row["calibration"] == "conformal" and row["alpha"] == 0.1}
+    z = normal_quantile(0.9)
+    shift = conformal_quantile(np.maximum(-z * sigma - y, y - z * sigma)[calibration], 0.1)
+    assert widths["mve"] == pytest.approx(np.mean(2 * (z * sigma[test] + shift)))

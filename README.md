@@ -266,8 +266,11 @@ a test set in two ways (see [`config/analysis.yaml`](config/analysis.yaml)):
 
 The ensemble, dropout, mean-variance and evidential methods are evaluated as
 given by the model (`raw`), with all variances multiplied by one factor fitted
-on the calibration set (`scaled`), and with conformal intervals built from
-|error| / standard deviation (`conformal`). The evidential uncertainty is the
+on the calibration set (`scaled`), and after conformal calibration with the
+recipe of conformal quantile regression (`conformal`): at each level, both ends
+of the method's normal interval are moved by the same amount, the conformal
+quantile of max(lower − y, y − upper) on the calibration set, and the standard
+deviation becomes half the width of the 68.27% interval. The evidential uncertainty is the
 total variance. The quantile models are evaluated as given (`raw`) and after
 conformal quantile regression (`conformal`).
 

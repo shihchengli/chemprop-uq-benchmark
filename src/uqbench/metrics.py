@@ -27,9 +27,14 @@ Uncertainty methods and their calibration:
     * ``scaled``: all variances are multiplied by one factor, the mean of
       squared error over variance on the calibration set (the factor that
       minimizes the negative log-likelihood). Intervals as above.
-    * ``conformal``: for each level alpha, the interval is the mean plus or
-      minus q times the standard deviation, where q is the conformal quantile
-      of ``|error| / standard deviation`` on the calibration set.
+    * ``conformal``: the recipe of conformal quantile regression applied to
+      the raw intervals. For each level alpha, the interval of the raw method
+      at that level (mean plus or minus the normal quantile times the standard
+      deviation) has both ends moved outward by the conformal quantile of
+      ``max(lower - y, y - upper)`` on the calibration set (inward if it is
+      negative). The standard deviation is half the width of the interval at
+      ``sigma_alpha``, divided by its normal quantile; where that width is not
+      positive, the molecule has no usable standard deviation.
 ``quantile``
     * ``raw``: the interval between the two quantiles given by the model
       trained at that alpha.
@@ -222,6 +227,12 @@ def interval_metrics(y: np.ndarray, lower: np.ndarray, upper: np.ndarray, alpha:
     }
 
 
+def conformalize(y: np.ndarray, lower: np.ndarray, upper: np.ndarray, calibration: np.ndarray, alpha: float):
+    """Move both ends of the intervals by the conformal quantile of ``max(lower - y, y - upper)``."""
+    shift = conformal_quantile(np.maximum(lower - y, y - upper)[calibration], alpha)
+    return lower - shift, upper + shift
+
+
 def evaluate_draw(
     table: pd.DataFrame, calibration: np.ndarray, test: np.ndarray, alphas: list[float], sigma_alpha: float, ence_bins: int
 ) -> tuple[list[dict], list[dict]]:
@@ -247,14 +258,18 @@ def evaluate_draw(
         factor = math.sqrt(squared[np.isfinite(squared)].mean())
         scaled = factor * sigma
         record(method, "scaled", mean, scaled, {a: (mean - normal_quantile(1 - a) * scaled, mean + normal_quantile(1 - a) * scaled) for a in alphas})  # fmt: skip
-        quantiles = {a: conformal_quantile(ratio[calibration], a) for a in {*alphas, sigma_alpha}}
-        record(method, "conformal", mean, quantiles[sigma_alpha] * sigma, {a: (mean - quantiles[a] * sigma, mean + quantiles[a] * sigma) for a in alphas})  # fmt: skip
+        conformal = {}
+        for alpha in {*alphas, sigma_alpha}:
+            z = normal_quantile(1 - alpha)
+            with np.errstate(invalid="ignore"):
+                conformal[alpha] = conformalize(y, mean - z * sigma, mean + z * sigma, calibration, alpha)
+        half = (conformal[sigma_alpha][1] - conformal[sigma_alpha][0]) / 2
+        with np.errstate(invalid="ignore"):
+            calibrated = np.where(half > 0, half / normal_quantile(1 - sigma_alpha), np.nan)
+        record(method, "conformal", mean, calibrated, {a: conformal[a] for a in alphas})
 
     raw = {a: (table[f"quantile_{a}_lower"].to_numpy(), table[f"quantile_{a}_upper"].to_numpy()) for a in alphas}
-    conformal = {}
-    for alpha, (lower, upper) in raw.items():
-        shift = conformal_quantile(np.maximum(lower - y, y - upper)[calibration], alpha)
-        conformal[alpha] = (lower - shift, upper + shift)
+    conformal = {alpha: conformalize(y, lower, upper, calibration, alpha) for alpha, (lower, upper) in raw.items()}
     for kind, intervals in (("raw", raw), ("conformal", conformal)):
         lower, upper = intervals[sigma_alpha]
         record("quantile", kind, (raw[sigma_alpha][0] + raw[sigma_alpha][1]) / 2, (upper - lower) / 2, intervals)
