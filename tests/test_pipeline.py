@@ -188,3 +188,70 @@ def test_schemes_are_kept_apart(root):
     assert train.write_fold(root, "example", 0, "random") == root / "runs" / "random" / "example" / "repeat_0" / "fold.csv"
     with pytest.raises(ValueError):
         train.list_jobs(root, scheme="scaffold")
+
+
+def test_predictions_are_added_model_by_model_and_never_redone(root, monkeypatch):
+    """A new model adds a prediction file; the files of the other models are left as they are."""
+    import json
+
+    import numpy as np
+
+    from uqbench import predict, store, train
+
+    clean_all(root)
+    split_all(root)
+    methods = {"mve": {"task": "regression-mve"}}
+    settings = {"repeats": 1, "epochs": 3, "prediction": {"dropout_samples": 10}}
+
+    def configure():
+        (root / "config" / "training.yaml").write_text(yaml.safe_dump(settings | {"methods": methods}))
+        jobs = {job.model: job for job in train.list_jobs(root)}
+        for job in jobs.values():  # as if every model had been trained
+            (root / job.path).mkdir(parents=True, exist_ok=True)
+            record = root / job.path / "job.json"
+            if not record.exists():
+                record.write_text(json.dumps(train.job_plan(root, job) | {"model_sha256": job.model}))
+        return jobs
+
+    (root / "config" / "training.yaml").write_text(yaml.safe_dump(settings | {"methods": methods}))
+    train.write_fold(root, "example", 0)
+    (job,) = train.list_jobs(root)
+    assert predict.model_state(root, job) == "untrained"
+    jobs = configure()
+    assert predict.model_state(root, jobs["mve"]) == "pending"
+
+    asked = []
+
+    def fake_models(root, jobs, frame, targets, dropout_samples):
+        for job in jobs:
+            asked.append(job.model)
+            yield job, {name: np.full((len(frame), len(targets)), 0.5) for name in predict.output_columns(job)}
+
+    monkeypatch.setattr(predict, "predict_models", fake_models)
+    predict.predict_fold(root, "example", 0)
+    mve = root / store.model_file("cluster", "example", 0, "mve")
+    assert asked == ["mve"] and predict.model_state(root, jobs["mve"]) == "done"
+    assert pd.read_csv(mve).columns.tolist() == ["mve_mean", "mve_var"]
+    assert len(pd.read_csv(mve)) == len(pd.read_csv(root / store.model_file("cluster", "example", 0, "keys"))) > 0
+    before = (mve.read_bytes(), mve.stat().st_mtime_ns)
+
+    methods["dropout"] = {"task": "regression", "options": {"dropout": 0.1}}
+    jobs = configure()
+    assert predict.fold_state(root, "example", 0) == "pending"
+    predict.predict_fold(root, "example", 0)
+    assert asked == ["mve", "dropout"]  # the new model only
+    assert (mve.read_bytes(), mve.stat().st_mtime_ns) == before
+    assert predict.fold_state(root, "example", 0) == "done"
+    # The files are listed in the order of the configuration (written here in alphabetical order).
+    assert predict.write_manifest(root)["model"].tolist() == ["keys", "dropout", "mve"]
+    table = store.load_predictions(root, "cluster", "example", 0)
+    assert list(table) == ["id", "subset", "target", "y", "dropout_mean", "dropout_var", "mve_mean", "mve_var"]
+
+    # Another model under the same name: its predictions are a conflict, and are neither redone nor listed.
+    record = root / jobs["mve"].path / "job.json"
+    record.write_text(json.dumps(json.loads(record.read_text()) | {"model_sha256": "retrained"}))
+    assert predict.model_state(root, jobs["mve"]) == "conflict" and predict.fold_state(root, "example", 0) == "conflict"
+    predict.predict_fold(root, "example", 0)
+    assert asked == ["mve", "dropout"] and (mve.read_bytes(), mve.stat().st_mtime_ns) == before
+    assert predict.write_manifest(root)["model"].tolist() == ["keys", "dropout"]
+    assert not predict.predict_all(root, dry_run=True)

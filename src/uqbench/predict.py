@@ -1,30 +1,38 @@
 """Predict the held-back molecules of every repeat with every trained model.
 
 For each dataset and repeat, the molecules held back from training (20% of the
-dataset, see :mod:`uqbench.train`) are given to the 11 trained models, and the
-raw outputs are written to ``predictions/<scheme>/<dataset>/repeat_<r>.csv``, with one
-row per molecule (and species) and target:
+dataset, see :mod:`uqbench.train`) are given to the trained models, and the
+raw outputs are written to ``predictions/<scheme>/<dataset>/repeat_<r>/``, one
+file per model next to the file of the molecules (see :mod:`uqbench.store`),
+with one row per molecule (and species) and target:
 
-``id``, ``species`` (if the dataset has species), ``subset``, ``target``, ``y``
+``keys.csv``: ``id``, ``species`` (if the dataset has species), ``subset``, ``target``, ``y``
     The molecule, the subset of the partition it belongs to, the name of the
     target and its reference value.
-``ensemble_0`` ... ``ensemble_4``
-    The prediction of each member of the ensemble.
-``dropout_mean``, ``dropout_var``
+``ensemble_<k>.csv``: ``ensemble_<k>``
+    The prediction of one member of the ensemble.
+``dropout.csv``: ``dropout_mean``, ``dropout_var``
     Mean and variance (divided by the number of samples, not one less) of the
     predictions made with dropout active.
-``mve_mean``, ``mve_var``
+``mve.csv``: ``mve_mean``, ``mve_var``
     The mean and variance given by the mean-variance model.
-``evidential_mean``, ``evidential_v``, ``evidential_alpha``, ``evidential_beta``
+``evidential.csv``: ``evidential_mean``, ``evidential_v``, ``evidential_alpha``, ``evidential_beta``
     The four outputs of the evidential model. The aleatoric variance is
     ``beta / (alpha - 1)``, the epistemic variance is that divided by ``v``,
     and the total variance is their sum.
-``quantile_<alpha>_lower``, ``quantile_<alpha>_upper``
+``quantile_<alpha>.csv``: ``quantile_<alpha>_lower``, ``quantile_<alpha>_upper``
     The quantiles ``alpha / 2`` and ``1 - alpha / 2`` given by the quantile model.
 
 Nothing is calibrated here: these are the outputs of the models as trained.
-All values are in the units of the target. Later stages need no GPU; they work
-from these files.
+All values are in the units of the target. Later stages need no GPU and no
+model; they work from these files.
+
+A model is predicted once. Only the models that have no prediction file yet
+are predicted, so training a new model adds a file and leaves the others as
+they are. A prediction file that does not belong to the present model of its
+name (the model was trained again, or the molecules changed) is a conflict: it
+is reported, left in place and not listed in the manifest, and nothing is
+predicted in its place until it is moved away by hand.
 
 The data are given to the models the way ``chemprop predict`` does, with the
 functions of Chemprop itself, and the species columns are given in the order
@@ -48,24 +56,13 @@ from pathlib import Path
 
 import pandas as pd
 
+from . import store
 from .clean import verify_processed
 from .config import load_config
 from .download import sha256_of
-from .split import DEFAULT_SCHEME, scheme_reports_dir, splits_dir
+from .split import DEFAULT_SCHEME, splits_dir
+from .store import FORMAT, manifest_path, model_file, repeat_dir
 from .train import MODEL_FILE, Job, fold_dir, job_state, list_jobs, load_training
-
-PREDICTIONS_DIR = Path("predictions")
-FORMAT = 2  # raised when the content of the prediction files changes
-
-
-def manifest_path(scheme: str) -> Path:
-    """The list of the prediction files of a scheme."""
-    return scheme_reports_dir(scheme) / "prediction_manifest.csv"
-
-
-def predictions_file(scheme: str, dataset: str, repeat: int) -> Path:
-    """The predictions of a repeat of a dataset in a scheme, under the repository root."""
-    return PREDICTIONS_DIR / scheme / dataset / f"repeat_{repeat}.csv"
 
 
 def held_back_frame(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> pd.DataFrame:
@@ -93,39 +90,65 @@ def output_columns(job: Job) -> list[str]:
     return [job.model]
 
 
-def fold_plan(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> dict:
-    """Return what defines the predictions of a repeat: the models, the molecules and the settings."""
-    jobs = list_jobs(root, [dataset], [repeat], scheme)
-    records = {job.model: json.loads((root / job.path / "job.json").read_text()) for job in jobs}
-    return {
-        "dataset": dataset,
-        "repeat": repeat,
+def model_plan(root: Path, job: Job) -> dict:
+    """Return what defines the predictions of a trained model: the model, the molecules and the settings."""
+    directory = root / fold_dir(job.scheme, job.dataset, job.repeat)
+    plan = {
+        "dataset": job.dataset,
+        "repeat": job.repeat,
+        "model": job.model,
         "format": FORMAT,
-        "dropout_samples": load_training(root)["prediction"]["dropout_samples"],
-        "held_back_sha256": sha256_of(root / fold_dir(scheme, dataset, repeat) / "held_back.csv"),
-        "processed_sha256": sha256_of(root / "data" / "processed" / f"{dataset}.csv"),
-        "models": {model: record["model_sha256"] for model, record in records.items()},
+        "held_back_sha256": sha256_of(directory / "held_back.csv"),
+        "processed_sha256": sha256_of(root / "data" / "processed" / f"{job.dataset}.csv"),
+        "model_sha256": json.loads((root / job.path / "job.json").read_text())["model_sha256"],
     }
+    if job.model == "dropout":
+        plan["dropout_samples"] = load_training(root)["prediction"]["dropout_samples"]
+    return plan
+
+
+def model_state(root: Path, job: Job) -> str:
+    """Return ``untrained``, ``pending``, ``done`` or ``conflict``.
+
+    ``untrained``: no prediction file, and no finished model that matches the
+    configuration. ``pending``: the model is there and has no prediction file.
+    ``done``: the prediction file is there, unaltered, and belongs to the
+    present model (or the model is not here to compare with). ``conflict``:
+    the prediction file is altered or was made with another model, other
+    molecules or other settings; it is never replaced.
+    """
+    fold = root / fold_dir(job.scheme, job.dataset, job.repeat) / "fold.csv"
+    trained = fold.exists() and job_state(root, job) == "done"
+    output = root / model_file(job.scheme, job.dataset, job.repeat, job.model)
+    record = output.with_suffix(".json")
+    if not (output.exists() or record.exists()):
+        return "pending" if trained else "untrained"
+    if not (output.exists() and record.exists()):
+        return "conflict"
+    saved = json.loads(record.read_text())
+    if saved.get("sha256") != sha256_of(output):
+        return "conflict"
+    if trained and any(saved.get(key) != value for key, value in model_plan(root, job).items()):
+        return "conflict"
+    return "done"
+
+
+def fold_states(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> dict[str, str]:
+    """Return the state of every model of a repeat (see :func:`model_state`)."""
+    return {job.model: model_state(root, job) for job in list_jobs(root, [dataset], [repeat], scheme)}
 
 
 def fold_state(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> str:
-    """Return ``untrained`` (models missing or stale), ``pending`` or ``done``."""
-    jobs = list_jobs(root, [dataset], [repeat], scheme)
-    fold = root / fold_dir(scheme, dataset, repeat) / "fold.csv"
-    if not fold.exists() or any(job_state(root, job) != "done" for job in jobs):
-        return "untrained"
-    output = root / predictions_file(scheme, dataset, repeat)
-    record = output.with_suffix(".json")
-    if not (output.exists() and record.exists()):
-        return "pending"
-    saved = json.loads(record.read_text())
-    plan = fold_plan(root, dataset, repeat, scheme)
-    matches = all(saved.get(key) == value for key, value in plan.items())
-    return "done" if matches and saved.get("sha256") == sha256_of(output) else "pending"
+    """Return the state of a repeat: ``conflict``, ``pending`` or ``untrained`` if any model is, else ``done``."""
+    states = set(fold_states(root, dataset, repeat, scheme).values())
+    return next((state for state in ("conflict", "pending", "untrained") if state in states), "done")
 
 
-def predict_fold(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> Path:
-    """Predict the held-back molecules of one repeat with its models (on the visible GPU)."""
+def predict_models(root: Path, jobs: list[Job], frame: pd.DataFrame, targets: list[str], dropout_samples: int):
+    """Yield, for each job, its outputs for the molecules of ``frame`` (on the visible GPU).
+
+    The outputs are a dictionary: column name -> values of shape (molecules, targets).
+    """
     import numpy as np
     import torch
     from chemprop import data
@@ -135,13 +158,10 @@ def predict_fold(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SC
     from chemprop.uncertainty.estimator import DropoutEstimator
     from lightning import pytorch as pl
 
-    plan = fold_plan(root, dataset, repeat, scheme)
-    spec = load_config(root)["datasets"][dataset]
-    targets = list(spec["targets"])
-    frame = held_back_frame(root, dataset, repeat, scheme)
-    output = root / predictions_file(scheme, dataset, repeat)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    molecules = output.with_suffix(".input.csv")
+    first = jobs[0]
+    directory = root / repeat_dir(first.scheme, first.dataset, first.repeat)
+    directory.mkdir(parents=True, exist_ok=True)
+    molecules = directory / "molecules.input.csv"
     frame.to_csv(molecules, index=False, lineterminator="\n")
 
     trainer = pl.Trainer(logger=False, enable_progress_bar=False, accelerator="gpu", devices=1)
@@ -180,96 +200,106 @@ def predict_fold(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SC
     def predict(model, loader) -> np.ndarray:
         return torch.concat(trainer.predict(model, loader), 0).double().cpu().numpy()
 
-    columns: dict[str, np.ndarray] = {}  # column name -> values of shape (molecules, targets)
-    for job in list_jobs(root, [dataset], [repeat], scheme):
-        record = json.loads((root / job.path / "job.json").read_text())
-        path = root / job.path / MODEL_FILE
-        if sha256_of(path) != record["model_sha256"]:
-            raise RuntimeError(f"{job.name}: the model file differs from the one recorded after training")
-        if load_output_columns(path) != targets:
-            raise RuntimeError(f"{job.name}: the model was trained on other targets than {targets}")
-        model = load_model(path, multicomponent=False)
-        loader = check_featurizer_matches_model(loader_for(record["descriptors"]), model)
-        names = output_columns(job)
-        if job.model == "dropout":
-            torch.manual_seed(job.seed)
-            estimator = DropoutEstimator(ensemble_size=plan["dropout_samples"], dropout=None)
-            means, variances = estimator(loader, [model], trainer)
-            values = [means[0].double().cpu().numpy(), variances[0].double().cpu().numpy()]
-        else:
-            raw = predict(model, loader)
-            if job.task == "regression-quantile":  # Chemprop gives the midpoint and the width
-                values = [raw[..., 0] - raw[..., 1] / 2, raw[..., 0] + raw[..., 1] / 2]
-            elif raw.ndim == 3:
-                values = [raw[..., index] for index in range(raw.shape[-1])]
+    try:
+        for job in jobs:
+            record = json.loads((root / job.path / "job.json").read_text())
+            path = root / job.path / MODEL_FILE
+            if sha256_of(path) != record["model_sha256"]:
+                raise RuntimeError(f"{job.name}: the model file differs from the one recorded after training")
+            if load_output_columns(path) != targets:
+                raise RuntimeError(f"{job.name}: the model was trained on other targets than {targets}")
+            model = load_model(path, multicomponent=False)
+            loader = check_featurizer_matches_model(loader_for(record["descriptors"]), model)
+            names = output_columns(job)
+            if job.model == "dropout":
+                torch.manual_seed(job.seed)
+                estimator = DropoutEstimator(ensemble_size=dropout_samples, dropout=None)
+                means, variances = estimator(loader, [model], trainer)
+                values = [means[0].double().cpu().numpy(), variances[0].double().cpu().numpy()]
             else:
-                values = [raw]
-        if len(values) != len(names) or any(value.shape != (len(frame), len(targets)) for value in values):
-            raise RuntimeError(f"{job.name}: unexpected shape of the model output")
-        columns.update(zip(names, values))
+                raw = predict(model, loader)
+                if job.task == "regression-quantile":  # Chemprop gives the midpoint and the width
+                    values = [raw[..., 0] - raw[..., 1] / 2, raw[..., 0] + raw[..., 1] / 2]
+                elif raw.ndim == 3:
+                    values = [raw[..., index] for index in range(raw.shape[-1])]
+                else:
+                    values = [raw]
+            yield job, dict(zip(names, values, strict=True))
+    finally:
+        molecules.unlink(missing_ok=True)
 
+
+def keys_table(frame: pd.DataFrame, targets: list[str]) -> pd.DataFrame:
+    """Return the rows of ``keys.csv``: the held-back molecules once per target, with its reference value."""
     keys = ["id", *(["species"] if "species" in frame else []), "subset"]
     parts = []
-    for index, target in enumerate(targets):
+    for target in targets:
         part = frame[keys].copy()
         part["target"] = target
         part["y"] = frame[target]
-        for name, values in columns.items():
-            part[name] = values[:, index]
         parts.append(part)
-    table = pd.concat(parts, ignore_index=True)
-    if not np.isfinite(table[list(columns)].to_numpy()).all():
-        raise RuntimeError(f"{dataset} repeat {repeat}: a model gave a value that is not a finite number")
-    # Nine digits identify a single-precision number. The evidential outputs are written
-    # in full: alpha is often so close to 1 that alpha - 1 would otherwise lose digits.
-    for name in columns:
-        digits = 17 if name.startswith("evidential_") else 9
-        table[name] = table[name].map(lambda value, digits=digits: f"{value:.{digits}g}")
-    partial = output.with_suffix(".part")
-    table.to_csv(partial, index=False, lineterminator="\n")
-    partial.replace(output)
-    molecules.unlink()
-    from importlib.metadata import version
+    return pd.concat(parts, ignore_index=True)
 
-    extra = {"rows": len(table), "sha256": sha256_of(output), "chemprop": version("chemprop"), "torch": version("torch")}
-    output.with_suffix(".json").write_text(json.dumps(plan | extra, indent=2) + "\n")
-    return output
+
+def predict_fold(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> Path:
+    """Predict the held-back molecules of one repeat with its models that have no predictions yet."""
+    import numpy as np
+
+    directory = root / repeat_dir(scheme, dataset, repeat)
+    pending = [job for job in list_jobs(root, [dataset], [repeat], scheme) if model_state(root, job) == "pending"]
+    if not pending:
+        return directory
+    targets = list(load_config(root)["datasets"][dataset]["targets"])
+    frame = held_back_frame(root, dataset, repeat, scheme)
+    plans = {job.model: model_plan(root, job) for job in pending}
+    common = {key: plans[pending[0].model][key] for key in ("dataset", "repeat", "format", "held_back_sha256", "processed_sha256")}
+    store.write_keys(root, scheme, dataset, repeat, keys_table(frame, targets), common)
+
+    from importlib.metadata import PackageNotFoundError, version
+
+    def installed(package: str) -> str | None:
+        try:
+            return version(package)
+        except PackageNotFoundError:
+            return None
+
+    dropout_samples = load_training(root)["prediction"]["dropout_samples"]
+    for job, outputs in predict_models(root, pending, frame, targets, dropout_samples):
+        if any(values.shape != (len(frame), len(targets)) for values in outputs.values()):
+            raise RuntimeError(f"{job.name}: unexpected shape of the model output")
+        if not all(np.isfinite(values).all() for values in outputs.values()):
+            raise RuntimeError(f"{job.name}: the model gave a value that is not a finite number")
+        # Nine digits identify a single-precision number. The evidential outputs are written
+        # in full: alpha is often so close to 1 that alpha - 1 would otherwise lose digits.
+        digits = 17 if job.model.startswith("evidential") else 9
+        columns = pd.DataFrame(
+            {name: [f"{value:.{digits}g}" for value in values.T.reshape(-1)] for name, values in outputs.items()}
+        )
+        versions = {"chemprop": installed("chemprop"), "torch": installed("torch")}
+        store.write_model(root, scheme, dataset, repeat, job.model, columns, plans[job.model] | versions)
+    return directory
 
 
 def write_manifest(root: Path, scheme: str = DEFAULT_SCHEME) -> pd.DataFrame:
-    """List the prediction files of a scheme that match its present models, in its reports directory."""
-    rows = []
-    training = load_training(root)
-    for dataset, spec in load_config(root)["datasets"].items():
-        if spec.get("split") is False:
-            continue
-        for repeat in range(training["repeats"]):
-            if fold_state(root, dataset, repeat, scheme) != "done":
-                continue
-            saved = json.loads((root / predictions_file(scheme, dataset, repeat)).with_suffix(".json").read_text())
-            rows.append({"dataset": dataset, "repeat": repeat, "rows": saved["rows"], "sha256": saved["sha256"]})
-    manifest = pd.DataFrame(rows, columns=["dataset", "repeat", "rows", "sha256"])
-    path = root / manifest_path(scheme)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    manifest.to_csv(path, index=False, lineterminator="\n")
-    return manifest
+    """List in the manifest the prediction files of a scheme that are ``done`` (see :func:`model_state`)."""
+    entries = [(job.dataset, job.repeat, job.model) for job in list_jobs(root, scheme=scheme) if model_state(root, job) == "done"]
+    return store.write_manifest(root, scheme, entries)
 
 
 def predict_job(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> bool:
     """Predict one repeat on a free GPU slot (see :mod:`uqbench.gpu`). Return whether it is done."""
     from .gpu import ONE_THREAD, gpu_slot
 
-    state = fold_state(root, dataset, repeat, scheme)
-    if state == "untrained":
-        print(f"{dataset} repeat {repeat}: models missing or stale; train them first")
-        return False
-    if state == "pending":
+    if fold_state(root, dataset, repeat, scheme) == "pending":
         with gpu_slot(root) as gpu:
             command = [sys.executable, "-m", "uqbench.predict", str(root), dataset, str(repeat), scheme]
             environment = os.environ | {"CUDA_VISIBLE_DEVICES": gpu} | ONE_THREAD
             if subprocess.run(command, env=environment).returncode != 0:
                 return False
-    return fold_state(root, dataset, repeat, scheme) == "done"
+    state = fold_state(root, dataset, repeat, scheme)
+    if state != "done":
+        print(f"{dataset} repeat {repeat}: {state}; see `uqbench predict --dry-run`")
+    return state == "done"
 
 
 def predict_all(
@@ -281,18 +311,31 @@ def predict_all(
     dry_run: bool = False,
     scheme: str = DEFAULT_SCHEME,
 ) -> bool:
-    """Predict every repeat of a scheme that has no up-to-date predictions. Return whether all succeeded."""
+    """Predict every trained model of a scheme that has no predictions. Return whether all models are done."""
     folds = sorted({(job.dataset, job.repeat) for job in list_jobs(root, datasets, repeats, scheme)})
-    states = {fold: fold_state(root, *fold, scheme) for fold in folds}
-    untrained = [fold for fold in folds if states[fold] == "untrained"]
-    pending = [fold for fold in folds if states[fold] == "pending"]
-    print(f"{len(folds)} repeats, {len(folds) - len(pending) - len(untrained)} already done, {len(pending)} to predict")
-    for dataset, repeat in untrained:
-        print(f"  {dataset} repeat {repeat}: models missing or stale; run `uqbench train` first")
+    states = {fold: fold_states(root, *fold, scheme) for fold in folds}
+    count = {name: sum(state == name for models in states.values() for state in models.values()) for name in ("done", "pending", "untrained", "conflict")}
+    pending = [fold for fold in folds if "pending" in states[fold].values()]
+    print(f"{sum(count.values())} models in {len(folds)} repeats: {count['done']} already predicted, {count['pending']} to predict")
+    if count["untrained"]:
+        print(f"{count['untrained']} models are missing or do not match the configuration; run `uqbench train` first:")
+    for (dataset, repeat), models in states.items():
+        untrained = [model for model, state in models.items() if state == "untrained"]
+        if untrained:
+            print(f"  {dataset} repeat {repeat}: {', '.join(untrained)}")
+    if count["conflict"]:
+        print(f"{count['conflict']} prediction files do not belong to the present models. They are kept and not listed;")
+        print("move them away by hand to predict the present models:")
+    for (dataset, repeat), models in states.items():
+        for model, state in models.items():
+            if state == "conflict":
+                print(f"  {model_file(scheme, dataset, repeat, model)}")
+    complete = not (count["untrained"] or count["conflict"])
     if dry_run:
         for dataset, repeat in pending:
-            print(f"  {dataset} repeat {repeat}")
-        return not untrained
+            waiting = [model for model, state in states[dataset, repeat].items() if state == "pending"]
+            print(f"  {dataset} repeat {repeat}: {', '.join(waiting)}")
+        return complete and not pending
 
     todo: queue.Queue = queue.Queue()
     for fold in pending:
@@ -306,15 +349,15 @@ def predict_all(
                 dataset, repeat = todo.get_nowait()
             except queue.Empty:
                 return
-            log = (root / predictions_file(scheme, dataset, repeat)).with_suffix(".log")
+            log = root / repeat_dir(scheme, dataset, repeat) / "predict.log"
             log.parent.mkdir(parents=True, exist_ok=True)
             threads = {name: "1" for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")}
             command = [sys.executable, "-m", "uqbench.predict", str(root), dataset, str(repeat), scheme]
-            with open(log, "w") as stream:
+            with open(log, "a") as stream:
                 status = subprocess.run(
                     command, stdout=stream, stderr=subprocess.STDOUT, env=os.environ | {"CUDA_VISIBLE_DEVICES": gpu} | threads
                 ).returncode
-            ok = status == 0 and fold_state(root, dataset, repeat, scheme) == "done"
+            ok = status == 0 and "pending" not in fold_states(root, dataset, repeat, scheme).values()
             with lock:
                 print(f"{dataset} repeat {repeat}: {'done' if ok else 'FAILED'} (GPU {gpu})", flush=True)
                 if not ok:
@@ -327,10 +370,10 @@ def predict_all(
     for thread in workers:
         thread.join()
     manifest = write_manifest(root, scheme)
-    print(f"{len(manifest)} prediction files in {manifest_path(scheme)}; {len(failed)} failed")
+    print(f"{len(manifest)} files in {manifest_path(scheme)}; {len(failed)} repeats failed")
     for dataset, repeat in failed:
-        print(f"  FAILED {dataset} repeat {repeat}: see {predictions_file(scheme, dataset, repeat).with_suffix('.log')}")
-    return not failed and not untrained
+        print(f"  FAILED {dataset} repeat {repeat}: see {repeat_dir(scheme, dataset, repeat) / 'predict.log'}")
+    return complete and not failed
 
 
 if __name__ == "__main__":
