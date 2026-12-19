@@ -78,10 +78,9 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from .predict import fold_state, predictions_file
+from .store import HOW_TO_GET, PredictionError, load_predictions, manifest_folds
 from .reports import write_if_changed
 from .split import DEFAULT_SCHEME, scheme_reports_dir
-from .train import list_jobs
 
 ANALYSIS_CONFIG = Path("config/analysis.yaml")
 RESULTS_DIR = Path("results")
@@ -281,7 +280,7 @@ def evaluate_fold(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Evaluate every target, protocol and draw of one repeat of a dataset."""
     analysis = load_analysis(root)
-    predictions = pd.read_csv(root / predictions_file(scheme, dataset, repeat))
+    predictions = load_predictions(root, scheme, dataset, repeat)
     alphas = quantile_levels(predictions)
     sigma_rows, interval_rows = [], []
     for target, table in predictions.groupby("target", sort=False):
@@ -314,10 +313,12 @@ def fold_file(root: Path, dataset: str, repeat: int, table: str, scheme: str = D
 
 def metrics_job(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> bool:
     """Evaluate one repeat of a dataset and write its rows. Return whether it had predictions."""
-    if fold_state(root, dataset, repeat, scheme) != "done":
-        print(f"  {scheme} {dataset} repeat {repeat}: no up-to-date predictions; run `uqbench predict` first")
+    try:
+        tables = evaluate_fold(root, dataset, repeat, scheme)
+    except PredictionError as error:
+        print(f"  {error}")
         return False
-    for name, table in zip(TABLES, evaluate_fold(root, dataset, repeat, scheme)):
+    for name, table in zip(TABLES, tables):
         text = table.to_csv(index=False, lineterminator="\n", float_format="%.8g")
         write_if_changed(fold_file(root, dataset, repeat, name, scheme), text.encode())
     return True
@@ -325,7 +326,7 @@ def metrics_job(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCH
 
 def write_tables(root: Path, scheme: str = DEFAULT_SCHEME) -> None:
     """Assemble the two tables of a scheme from the files of the repeats, and write their summaries."""
-    folds = list(dict.fromkeys((job.dataset, job.repeat) for job in list_jobs(root, scheme=scheme)))
+    folds = manifest_folds(root, scheme)
     for name, keys in zip(TABLES, (KEYS, [*KEYS, "alpha"])):
         files = [fold_file(root, *fold, name, scheme) for fold in folds]
         texts = [path.read_text() for path in files if path.exists()]
@@ -346,8 +347,13 @@ def write_tables(root: Path, scheme: str = DEFAULT_SCHEME) -> None:
 def metrics_all(
     root: Path, datasets: list[str] | None = None, workers: int = 8, scheme: str = DEFAULT_SCHEME
 ) -> bool:
-    """Evaluate every repeat of a scheme that has predictions and write the tables. Return whether all had."""
-    folds = sorted({(job.dataset, job.repeat) for job in list_jobs(root, datasets, scheme=scheme)})
+    """Evaluate every repeat of a scheme that the prediction manifest lists and write the tables.
+
+    Return whether there were predictions and all of them were as the manifest says.
+    """
+    folds = manifest_folds(root, scheme, datasets)
+    if not folds:
+        print(f"  {scheme}: no predictions in the manifest. {HOW_TO_GET}")
     with ProcessPoolExecutor(max_workers=workers) as pool:
         jobs = [pool.submit(metrics_job, root, dataset, repeat, scheme) for dataset, repeat in folds]
         done = [job.result() for job in jobs]

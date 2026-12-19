@@ -131,7 +131,7 @@ def test_tables_are_assembled_from_the_files_of_the_repeats(tmp_path, monkeypatc
     from uqbench import metrics
 
     folds = [SimpleNamespace(dataset=dataset, repeat=repeat) for dataset in ("b", "a") for repeat in (0, 1)]
-    monkeypatch.setattr(metrics, "list_jobs", lambda root, scheme: folds)
+    monkeypatch.setattr(metrics, "manifest_folds", lambda root, scheme: [(fold.dataset, fold.repeat) for fold in folds])
     reports = tmp_path / metrics.scheme_reports_dir("cluster")
     for fold in folds[:3]:  # the last repeat has not been evaluated
         for name, extra in (("sigma", ""), ("interval", ",alpha")):
@@ -167,3 +167,35 @@ def test_conformal_calibration_of_variance_methods_moves_the_interval_ends():
     z = normal_quantile(0.9)
     shift = conformal_quantile(np.maximum(-z * sigma - y, y - z * sigma)[calibration], 0.1)
     assert widths["mve"] == pytest.approx(np.mean(2 * (z * sigma[test] + shift)))
+
+
+def test_a_repeat_is_evaluated_from_its_prediction_files_alone(tmp_path, capsys):
+    """The analysis needs the prediction files and their manifest: no models, folds or datasets."""
+    import yaml
+
+    from uqbench import metrics, store
+
+    (tmp_path / "config").mkdir()
+    settings = {"redraws": 1, "sigma_alpha": 0.3173, "ence_bins": 50, "figure_alphas": [0.3173]}
+    (tmp_path / "config" / "analysis.yaml").write_text(yaml.safe_dump(settings))
+    table = predictions(n=400)
+    table.insert(2, "target", "y_name")
+    keys = ["id", "subset", "target", "y"]
+    store.write_keys(tmp_path, "cluster", "example", 0, table[keys], {})
+    models = list(dict.fromkeys(store.model_of_column(name) for name in table if name not in keys))
+    for model in models:
+        columns = table[[name for name in table if name not in keys and store.model_of_column(name) == model]]
+        store.write_model(tmp_path, "cluster", "example", 0, model, columns, {})
+    store.write_manifest(tmp_path, "cluster", [("example", 0, model) for model in models])
+
+    assert metrics.metrics_all(tmp_path, workers=1)
+    sigma = pd.read_csv(metrics.fold_file(tmp_path, "example", 0, "sigma"))
+    assert set(sigma["method"]) == {"ensemble", "dropout", "mve", "evidential", "quantile"}
+    assert set(sigma["draw"][sigma["protocol"] == "exchangeable"]) == {0}
+    assert (tmp_path / metrics.scheme_reports_dir("cluster") / "metrics_sigma_summary.csv").exists()
+
+    assert not metrics.metrics_job(tmp_path, "example", 1)  # a repeat without predictions
+    assert "uqbench results pull" in capsys.readouterr().out
+    (tmp_path / store.model_file("cluster", "example", 0, "mve")).write_text("mve_mean,mve_var\n")
+    assert not metrics.metrics_job(tmp_path, "example", 0)  # an altered file
+    assert "differs from the manifest" in capsys.readouterr().out

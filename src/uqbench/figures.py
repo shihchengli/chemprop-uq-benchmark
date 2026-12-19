@@ -73,7 +73,7 @@ from .metrics import (
     quantile_levels,
     results_dir,
 )
-from .predict import predictions_file
+from . import store
 from .split import DEFAULT_SCHEME
 from .train import load_training
 
@@ -213,7 +213,7 @@ def level_label(alpha: float) -> str:
 
 @lru_cache(maxsize=8)
 def load_predictions(root: Path, dataset: str, repeat: int, scheme: str) -> pd.DataFrame:
-    return pd.read_csv(root / predictions_file(scheme, dataset, repeat))
+    return store.load_predictions(root, scheme, dataset, repeat)
 
 
 def target_table(root: Path, dataset: str, target: str | None, repeat: int, scheme: str) -> pd.DataFrame:
