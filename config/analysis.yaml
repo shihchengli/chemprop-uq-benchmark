@@ -1,8 +1,10 @@
 # Calibration and evaluation on the held-back molecules (`uqbench metrics`).
 
 # Random divisions of the held-back molecules into calibration and test halves,
-# per repeat, in the exchangeable protocol.
-redraws: 20
+# per repeat, in the exchangeable protocol. One division: the calibration and
+# test sets of a repeat are drawn once (with a seed derived from its name) and
+# are the same for every method.
+redraws: 1
 
 # The quantile model whose interval stands for one standard deviation on each
 # side (68.27%), in the measures that take a standard deviation per molecule.

@@ -6,7 +6,7 @@ held-back molecules into a calibration set and a test set in two ways:
 
 ``exchangeable``
     The two held-back subsets are pooled and divided at random into halves,
-    several times (``redraws`` in ``config/analysis.yaml``). Whole molecules are
+    ``redraws`` times (``config/analysis.yaml``; once in the benchmark). Whole molecules are
     moved, so a molecule measured in several species is never on both sides.
     Calibration and test molecules then come from the same distribution, which
     is the condition of the conformal coverage guarantee.

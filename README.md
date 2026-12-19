@@ -259,7 +259,9 @@ The held-back molecules of each repeat are divided into a calibration set and
 a test set in two ways (see [`config/analysis.yaml`](config/analysis.yaml)):
 
 - **exchangeable**: the two held-back subsets are pooled and divided at random
-  into halves, 20 times. Whole molecules are moved, so a molecule measured in
+  into halves, once per repeat (`redraws` in the configuration; the draw is
+  seeded by the name of the repeat, so it is the same in every run and for
+  every method). Whole molecules are moved, so a molecule measured in
   several species is never on both sides.
 - **shift**: one held-back subset calibrates and the other tests, and then the
   reverse.
