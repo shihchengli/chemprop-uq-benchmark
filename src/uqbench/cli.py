@@ -11,7 +11,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--scheme",
         default="cluster",
-        help="split scheme of config/splits.yaml, for the stages from `split` on (default: cluster)",
+        help="split scheme of config/splits.yaml, for the stages from `split` on, except `results` (default: cluster)",
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -54,20 +54,22 @@ def main(argv: list[str] | None = None) -> None:
     train.add_argument("--per-gpu", type=int, default=1, help="jobs run at once on each GPU (default: 1)")
     train.add_argument("--dry-run", action="store_true", help="list the jobs that would run and stop")
 
-    fold = commands.add_parser("fold", help="write the training and validation molecules of one repeat of a dataset")
-    fold.add_argument("dataset")
-    fold.add_argument("repeat", type=int)
-
-    train_job = commands.add_parser("train-job", help="train one model on a free GPU slot (config/machine.yaml)")
-    train_job.add_argument("dataset")
-    train_job.add_argument("repeat", type=int)
-    train_job.add_argument("model", help="model name, e.g. ensemble_3, mve, quantile_0.1")
-
-    predict_job = commands.add_parser("predict-job", help="predict one repeat of a dataset on a free GPU slot")
-    predict_job.add_argument("dataset")
-    predict_job.add_argument("repeat", type=int)
-
     commands.add_parser("manifests", help="list the finished models and prediction files in data/reports")
+
+    commands.add_parser(
+        "migrate-predictions",
+        help="divide prediction files of the previous layout (one per repeat) into one file per model, values unchanged",
+    )
+
+    results = commands.add_parser("results", help="pack, pull or verify the prediction files and the trained models")
+    actions = results.add_subparsers(dest="action", required=True)
+    pack = actions.add_parser("pack", help="write the bundles of the files that are here, after checking them")
+    pack.add_argument("directory", type=Path, help="where the bundles are written")
+    pull = actions.add_parser("pull", help="install the files of the bundles, each checked against the manifests")
+    pull.add_argument("location", nargs="?", help="directory or web address of the bundles (default: config/results.yaml)")
+    verify = actions.add_parser("verify", help="compare the files that are here with the manifests")
+    for action in (pack, pull, verify):
+        action.add_argument("--models", action="store_true", help="the trained models too (default: the predictions only)")
 
     predict = commands.add_parser("predict", help="predict the held-back molecules with the trained models")
     predict.add_argument("datasets", nargs="*", help="dataset names (default: all partitioned datasets)")
@@ -126,24 +128,35 @@ def main(argv: list[str] | None = None) -> None:
             args.root, args.datasets, args.repeats, args.gpus.split(","), args.per_gpu, args.dry_run, args.scheme
         )
         sys.exit(0 if done else 1)
-    elif args.command == "fold":
-        from .train import write_fold
-
-        print(write_fold(args.root, args.dataset, args.repeat, args.scheme).relative_to(args.root))
-    elif args.command == "train-job":
-        from .train import train_job
-
-        sys.exit(0 if train_job(args.root, args.dataset, args.repeat, args.model, args.scheme) else 1)
-    elif args.command == "predict-job":
-        from .predict import predict_job
-
-        sys.exit(0 if predict_job(args.root, args.dataset, args.repeat, args.scheme) else 1)
     elif args.command == "manifests":
         from . import predict, train
 
         print(f"{len(train.write_manifest(args.root, args.scheme))} models in {train.manifest_path(args.scheme)}")
         models = len(predict.write_manifest(args.root, args.scheme))
         print(f"{models} prediction files in {predict.manifest_path(args.scheme)}")
+    elif args.command == "migrate-predictions":
+        from .store import PredictionError, manifest_path, migrate
+
+        try:
+            count = migrate(args.root, args.scheme)
+        except PredictionError as error:
+            sys.exit(str(error))
+        print(f"{args.scheme}: {count} repeats divided into files per model; see {manifest_path(args.scheme)}")
+    elif args.command == "results":
+        from . import results
+
+        try:
+            if args.action == "pack":
+                complete = bool(results.pack(args.root, args.directory, args.models))
+            elif args.action == "pull":
+                complete = results.pull(args.root, args.location, args.models)
+            else:
+                complete = results.verify(args.root, args.models)
+        except results.ResultsError as error:
+            print(error)
+            complete = False
+        if not complete:
+            sys.exit(1)
     elif args.command == "predict":
         from .predict import predict_all
 

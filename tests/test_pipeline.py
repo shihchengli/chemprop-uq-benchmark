@@ -253,5 +253,43 @@ def test_predictions_are_added_model_by_model_and_never_redone(root, monkeypatch
     assert predict.model_state(root, jobs["mve"]) == "conflict" and predict.fold_state(root, "example", 0) == "conflict"
     predict.predict_fold(root, "example", 0)
     assert asked == ["mve", "dropout"] and (mve.read_bytes(), mve.stat().st_mtime_ns) == before
-    assert predict.write_manifest(root)["model"].tolist() == ["keys", "dropout"]
+    listed = predict.write_manifest(root)  # the manifest keeps what it said about that file
+    assert listed["model"].tolist() == ["keys", "dropout", "mve"]
+    assert listed["sha256"].tolist()[2] == json.loads(mve.with_suffix(".json").read_text())["sha256"]
     assert not predict.predict_all(root, dry_run=True)
+
+
+def test_manifests_keep_what_is_not_on_this_machine(root):
+    """Where the models or the predictions are absent (a clone), writing the manifests loses nothing."""
+    import json
+    import shutil
+
+    from uqbench import predict, store, train
+
+    clean_all(root)
+    split_all(root)
+    settings = {"repeats": 1, "epochs": 3, "prediction": {"dropout_samples": 10}, "methods": {"mve": {"task": "regression-mve"}}}
+    (root / "config" / "training.yaml").write_text(yaml.safe_dump(settings))
+    train.write_fold(root, "example", 0)
+    (job,) = train.list_jobs(root)
+    (root / job.path).mkdir(parents=True)
+    record = train.job_plan(root, job) | {"model_sha256": "m", "chemprop": "c", "torch": "t"}
+    (root / job.path / "job.json").write_text(json.dumps(record))
+    keys = pd.DataFrame({"id": ["a"], "subset": [0], "target": ["y"], "y": [1.0]})
+    store.write_keys(root, "cluster", "example", 0, keys, {})
+    columns = pd.DataFrame({"mve_mean": [1.0], "mve_var": [0.5]})
+    store.write_model(root, "cluster", "example", 0, "mve", columns, predict.model_plan(root, job))
+    models, predictions = train.write_manifest(root), predict.write_manifest(root)
+    assert len(models) == 1 and predictions["model"].tolist() == ["keys", "mve"]
+    files = [root / train.manifest_path("cluster"), root / store.manifest_path("cluster")]
+    written = [file.read_bytes() for file in files]
+
+    shutil.rmtree(root / "runs")
+    shutil.rmtree(root / "predictions")
+    pd.testing.assert_frame_equal(train.write_manifest(root).astype(str), models.astype(str))
+    pd.testing.assert_frame_equal(predict.write_manifest(root).astype(str), predictions.astype(str))
+    assert [file.read_bytes() for file in files] == written
+
+    settings["methods"] = {"dropout": {"task": "regression", "options": {"dropout": 0.1}}}  # mve is retired
+    (root / "config" / "training.yaml").write_text(yaml.safe_dump(settings))
+    assert train.write_manifest(root).empty and predict.write_manifest(root).empty

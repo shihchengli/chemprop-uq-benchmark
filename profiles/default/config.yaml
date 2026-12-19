@@ -5,13 +5,11 @@
 # read the file repeat. (By default only files under 1 MB are compared.)
 max-checksum-file-size: 100GB
 
-# Jobs that use a GPU run at most this many at once; keep it equal to the
-# number of slots in config/machine.yaml (GPUs times jobs per GPU).
-resources:
-  - gpu_slots=28
-cores: 28
+# No step needs a GPU: training and prediction are not part of the workflow
+# (see the Snakefile). Each step uses one thread.
+cores: all
 
 # What makes a step repeat: a file it reads changed, or its settings did.
-# Not listed, on purpose: `code`, which would repeat a step (even retrain a
-# model) whenever its command line in the Snakefile is reworded.
+# Not listed, on purpose: `code`, which would repeat a step whenever its
+# command line in the Snakefile is reworded.
 rerun-triggers: [input, mtime, params]

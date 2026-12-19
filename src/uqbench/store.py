@@ -121,15 +121,25 @@ def read_manifest(root: Path, scheme: str = DEFAULT_SCHEME) -> pd.DataFrame:
     return manifest if "model" in manifest else pd.DataFrame(columns=MANIFEST_COLUMNS)
 
 
-def write_manifest(root: Path, scheme: str, entries: list[tuple[str, int, str]]) -> pd.DataFrame:
-    """List the files of the given (dataset, repeat, model) in the manifest, each repeat after its ``keys``."""
+def write_manifest(root: Path, scheme: str, entries: list[tuple[str, int, str]], kept: set[tuple[str, int, str]] = frozenset()) -> pd.DataFrame:
+    """List the files of the given (dataset, repeat, model) in the manifest, each repeat after its ``keys``.
+
+    A file is listed as its record on this machine says. For the entries in
+    ``kept``, and for the ``keys`` of a repeat that are not on this machine,
+    the line of the present manifest is kept as it is.
+    """
     from .reports import write_if_changed
 
+    present = {(row.dataset, int(row.repeat), row.model): row._asdict() for row in read_manifest(root, scheme).itertuples(index=False)}
     rows, listed = [], set()
     for dataset, repeat, model in entries:
         for name in ([] if (dataset, repeat) in listed else [KEYS]) + [model]:
-            record = json.loads((root / model_file(scheme, dataset, repeat, name)).with_suffix(".json").read_text())
-            rows.append({"dataset": dataset, "repeat": repeat, "model": name, "rows": record["rows"], "sha256": record["sha256"]})
+            record = (root / model_file(scheme, dataset, repeat, name)).with_suffix(".json")
+            if (dataset, repeat, name) in kept or (name == KEYS and not record.exists()):
+                rows.append(present[dataset, repeat, name])
+            else:
+                saved = json.loads(record.read_text())
+                rows.append({"dataset": dataset, "repeat": repeat, "model": name, "rows": saved["rows"], "sha256": saved["sha256"]})
         listed.add((dataset, repeat))
     manifest = pd.DataFrame(rows, columns=MANIFEST_COLUMNS)
     write_if_changed(root / manifest_path(scheme), _text(manifest))

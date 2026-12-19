@@ -135,3 +135,12 @@ def test_an_interrupted_migration_can_be_finished(tmp_path):
     with pytest.raises(PredictionError, match="do not give the original back"):
         store.migrate(tmp_path, "cluster")
     assert old.exists()
+
+
+def test_the_migration_command(tmp_path, capsys):
+    from uqbench.cli import main
+
+    old_layout(tmp_path)
+    main(["--root", str(tmp_path), "migrate-predictions"])
+    assert "1 repeats divided" in capsys.readouterr().out
+    assert store.manifest_folds(tmp_path, "cluster") == [("example", 0)]

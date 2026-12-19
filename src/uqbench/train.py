@@ -46,12 +46,14 @@ import yaml
 from .clean import species_columns, verify_processed
 from .config import load_config
 from .download import sha256_of, verify
-from .gpu import ONE_THREAD, gpu_slot
 from .reports import read_rows
 from .split import DEFAULT_SCHEME, load_split_parameters, scheme_reports_dir, split_report_dir, splits_dir
 
 TRAINING_CONFIG = Path("config") / "training.yaml"
 RUNS_DIR = Path("runs")
+# One thread per job: by default every job starts a thread per CPU core,
+# which overloads the machine when many jobs run at once.
+ONE_THREAD = {name: "1" for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")}
 MODEL_FILE = Path("model_0") / "best.pt"
 # Losses defined in uqbench.v1 (named here so that this module does not import Chemprop).
 OWN_LOSSES = {"evidential-v1"}
@@ -333,42 +335,21 @@ def run_job(root: Path, job: Job, gpu: str) -> str:
     return "done"
 
 
-def find_job(root: Path, dataset: str, repeat: int, model: str, scheme: str = DEFAULT_SCHEME) -> Job:
-    """Return the job of a scheme, dataset, repeat and model name."""
-    jobs = {job.model: job for job in list_jobs(root, [dataset], [repeat], scheme)}
-    if model not in jobs:
-        raise ValueError(f"no model '{model}'; the models are: {', '.join(jobs)}")
-    return jobs[model]
-
-
-def train_job(root: Path, dataset: str, repeat: int, model: str, scheme: str = DEFAULT_SCHEME) -> bool:
-    """Train one model on a free GPU slot (see :mod:`uqbench.gpu`). Return whether it is done.
-
-    The fold file must exist (``uqbench fold``). A finished job that matches
-    the present configuration is left as it is; a stale one is refused.
-    """
-    job = find_job(root, dataset, repeat, model, scheme)
-    state = job_state(root, job)
-    if state == "stale":
-        print(f"{job.path}: finished with another configuration or fold; remove it to retrain")
-        return False
-    if state == "pending":
-        with gpu_slot(root) as gpu:
-            started = time.time()
-            result = run_job(root, job, gpu)
-            print(f"{job.scheme}/{job.name}: {result} (GPU {gpu}, {time.time() - started:.0f} s)", flush=True)
-        return result == "done"
-    print(f"{job.scheme}/{job.name}: already done")
-    return True
-
-
 def write_manifest(root: Path, scheme: str = DEFAULT_SCHEME) -> pd.DataFrame:
     """List the finished jobs of a scheme in ``data/reports/<scheme>/training_manifest.csv``.
 
     Models of jobs that are stale or no longer in the configuration are left out.
+    For a job whose directory is not on this machine (the models are kept
+    elsewhere), the manifest keeps the line it has, if any.
     """
+    path = root / manifest_path(scheme)
+    present = pd.read_csv(path, dtype=str, keep_default_na=False) if path.exists() else pd.DataFrame()
+    present = {(row["dataset"], int(row["repeat"]), row["model"]): row for row in present.to_dict("records")}
     rows = []
     for job in list_jobs(root, scheme=scheme):
+        if not (root / job.path).exists():
+            rows += [present[key] for key in [(job.dataset, job.repeat, job.model)] if key in present]
+            continue
         fold = root / fold_dir(scheme, job.dataset, job.repeat) / "fold.csv"
         if not fold.exists() or job_state(root, job) != "done":
             continue
@@ -391,7 +372,6 @@ def write_manifest(root: Path, scheme: str = DEFAULT_SCHEME) -> pd.DataFrame:
     columns = ["dataset", "repeat", "model", "task", "alpha", "descriptors", "seed", "chemprop", "torch",
                "fold_sha256", "model_sha256"]  # fmt: skip
     manifest = pd.DataFrame(rows, columns=columns)
-    path = root / manifest_path(scheme)
     path.parent.mkdir(parents=True, exist_ok=True)
     manifest.to_csv(path, index=False, lineterminator="\n")
     return manifest

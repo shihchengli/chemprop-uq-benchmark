@@ -62,7 +62,7 @@ from .config import load_config
 from .download import sha256_of
 from .split import DEFAULT_SCHEME, splits_dir
 from .store import FORMAT, manifest_path, model_file, repeat_dir
-from .train import MODEL_FILE, Job, fold_dir, job_state, list_jobs, load_training
+from .train import MODEL_FILE, ONE_THREAD, Job, fold_dir, job_state, list_jobs, load_training
 
 
 def held_back_frame(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> pd.DataFrame:
@@ -281,25 +281,25 @@ def predict_fold(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SC
 
 
 def write_manifest(root: Path, scheme: str = DEFAULT_SCHEME) -> pd.DataFrame:
-    """List in the manifest the prediction files of a scheme that are ``done`` (see :func:`model_state`)."""
-    entries = [(job.dataset, job.repeat, job.model) for job in list_jobs(root, scheme=scheme) if model_state(root, job) == "done"]
-    return store.write_manifest(root, scheme, entries)
+    """List in the manifest the prediction files of the models of the configuration.
 
-
-def predict_job(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> bool:
-    """Predict one repeat on a free GPU slot (see :mod:`uqbench.gpu`). Return whether it is done."""
-    from .gpu import ONE_THREAD, gpu_slot
-
-    if fold_state(root, dataset, repeat, scheme) == "pending":
-        with gpu_slot(root) as gpu:
-            command = [sys.executable, "-m", "uqbench.predict", str(root), dataset, str(repeat), scheme]
-            environment = os.environ | {"CUDA_VISIBLE_DEVICES": gpu} | ONE_THREAD
-            if subprocess.run(command, env=environment).returncode != 0:
-                return False
-    state = fold_state(root, dataset, repeat, scheme)
-    if state != "done":
-        print(f"{dataset} repeat {repeat}: {state}; see `uqbench predict --dry-run`")
-    return state == "done"
+    A file that is ``done`` (see :func:`model_state`) is listed as it is. For a
+    file that is not on this machine, or is a conflict, the manifest keeps the
+    line it has, if any: the manifest also describes predictions that are kept
+    elsewhere, and a file that differs from its line is refused by the stages
+    that read it. A model that is no longer in the configuration is left out.
+    """
+    present = store.read_manifest(root, scheme)
+    present = set(zip(present["dataset"], present["repeat"].astype(int), present["model"]))
+    entries, kept = [], set()
+    for job in list_jobs(root, scheme=scheme):
+        entry = (job.dataset, job.repeat, job.model)
+        if model_state(root, job) == "done":
+            entries.append(entry)
+        elif entry in present:
+            entries.append(entry)
+            kept.add(entry)
+    return store.write_manifest(root, scheme, entries, kept)
 
 
 def predict_all(
@@ -351,11 +351,10 @@ def predict_all(
                 return
             log = root / repeat_dir(scheme, dataset, repeat) / "predict.log"
             log.parent.mkdir(parents=True, exist_ok=True)
-            threads = {name: "1" for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")}
             command = [sys.executable, "-m", "uqbench.predict", str(root), dataset, str(repeat), scheme]
             with open(log, "a") as stream:
                 status = subprocess.run(
-                    command, stdout=stream, stderr=subprocess.STDOUT, env=os.environ | {"CUDA_VISIBLE_DEVICES": gpu} | threads
+                    command, stdout=stream, stderr=subprocess.STDOUT, env=os.environ | {"CUDA_VISIBLE_DEVICES": gpu} | ONE_THREAD
                 ).returncode
             ok = status == 0 and "pending" not in fold_states(root, dataset, repeat, scheme).values()
             with lock:
