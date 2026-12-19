@@ -270,12 +270,17 @@ def job_plan(root: Path, job: Job) -> dict:
 
 
 def job_state(root: Path, job: Job) -> str:
-    """Return ``pending``, ``done`` or ``stale`` (finished with another command or fold)."""
+    """Return ``pending``, ``done`` or ``stale`` (finished with another command or fold).
+
+    The first word of the command, the path of the program, is not compared:
+    it says where the programs were installed, not what was trained.
+    """
     record = root / job.path / "job.json"
     if not record.exists():
         return "pending"
     saved = json.loads(record.read_text())
     plan = job_plan(root, job)
+    saved["command"], plan["command"] = (saved.get("command") or [None])[1:], plan["command"][1:]
     return "done" if all(saved.get(key) == value for key, value in plan.items()) else "stale"
 
 

@@ -16,3 +16,6 @@ results/
 
 # Bundles downloaded by `uqbench results pull`.
 .results/
+
+# Figures drawn by the workflow (results, recomputed from the predictions).
+figures/

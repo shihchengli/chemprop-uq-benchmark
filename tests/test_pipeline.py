@@ -135,6 +135,12 @@ def test_finished_jobs_are_done_until_their_plan_changes(root, monkeypatch):
     (output / "job.json").write_text(json.dumps(train.job_plan(root, job) | {"model_sha256": "0"}))
     assert train.job_state(root, job) == "done"
 
+    # The same model, trained where the programs were installed elsewhere, is still done.
+    saved = train.job_plan(root, job) | {"model_sha256": "0"}
+    saved["command"] = [".venv/bin/chemprop", *saved["command"][1:]]
+    (output / "job.json").write_text(json.dumps(saved))
+    assert train.job_state(root, job) == "done"
+
     (root / "config" / "training.yaml").write_text(
         yaml.safe_dump({"repeats": 1, "epochs": 4, "methods": {"mve": {"task": "regression-mve"}}})
     )
