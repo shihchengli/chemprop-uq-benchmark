@@ -12,6 +12,75 @@ uv sync                 # data retrieval, cleanup and splitting
 uv sync --group train   # adds chemprop and torch (CUDA 12.6 build)
 ```
 
+## How to run
+
+The benchmark has two kinds of files.
+
+- **Records**: the trained models (`runs/`) and their raw predictions
+  (`predictions/`). Training on a GPU is not reproducible bit for bit, so
+  these files, and not a rerun, are the reference. They are written once and
+  never replaced or removed by any command. The repository keeps their
+  checksums in `data/reports/<scheme>/training_manifest.csv` and
+  `prediction_manifest.csv`.
+- **Results**: the calibration, the metric tables (`results/`,
+  `data/reports/<scheme>/metrics_*_summary.csv`) and the figures (`figures/`).
+  They are recomputed from the predictions in about a minute on 8 cores,
+  without a GPU, and may be deleted at any time.
+
+**Reproduce the tables and figures.** Get the prediction files, then run the
+workflow:
+
+```bash
+uv sync
+uv run uqbench results pull /path/to/bundles    # or a web address; checks every file
+uv run snakemake --cores 8                      # metric tables and figures, both schemes
+```
+
+`snakemake` does only what is missing or out of date, and `snakemake -n` shows
+what it would do. It reruns the evaluation when a prediction file or
+[`config/analysis.yaml`](config/analysis.yaml) is newer than the results. It
+has no step that trains or predicts, so no command given to it can start,
+repeat or remove either; without the prediction files it stops and says how to
+get them. The targets `metrics` and `figures` cover both split schemes, and
+`metrics_random`, `figures_cluster` (and so on) one of them; `data` runs
+stages 1 and 2.
+
+**Check what is here.**
+
+```bash
+uv run uqbench results verify            # the prediction files against the manifest
+uv run uqbench results verify --models   # the trained models too
+uv run uqbench clean --check             # the cleanup against the committed report
+uv run uqbench split --check             # the partitions against the committed files
+```
+
+**Add a model, a level or a dataset.** Edit
+[`config/training.yaml`](config/training.yaml) or
+[`config/datasets.yaml`](config/datasets.yaml), then:
+
+```bash
+uv sync --group train
+uv run snakemake data --cores 8                 # cleaned data and partitions, if not here
+uv run uqbench train --dry-run                  # what would be trained
+uv run uqbench train --gpus 0,1
+uv run uqbench predict --gpus 0,1               # only the models without predictions
+uv run snakemake --cores 8
+```
+
+`train` and `predict` do only what is not done: the existing models and
+prediction files stay as they are, byte for byte, and the manifests gain
+lines. If the configuration or the data no longer match a finished model or
+prediction file, the file is reported and left in place, and nothing is done
+in its stead until it is moved away by hand.
+
+**Share the records.** `uv run uqbench results pack <directory>` writes
+`predictions-<scheme>.tar.gz` for each scheme (about 320 MB each), and
+`models-<scheme>.tar.gz` with `--models` (about 1.5 GB each), after checking
+every file against the manifests. `results pull <location>` takes a directory or a web address
+that holds these bundles; without a location it uses the one named as
+`location` in `config/results.yaml`. A file is installed only if it is the one
+the manifest lists, and a file that is already here is never replaced.
+
 ## Stage 1: data retrieval and cleanup
 
 ```bash
@@ -125,8 +194,8 @@ predictions, metrics, figures) is done once per scheme, in directories named
 after it: `data/splits/<scheme>`, `runs/<scheme>`, `predictions/<scheme>`,
 `results/<scheme>`, `figures/<scheme>` and `data/reports/<scheme>`. The
 `uqbench` commands take the scheme as `--scheme` (default `cluster`); the
-Snakemake targets `models`, `predictions`, `metrics` and `figures` cover both
-schemes, and `figures_random` (and so on) one of them.
+Snakemake targets `metrics` and `figures` cover both schemes, and
+`figures_random` (and so on) one of them.
 
 In the `cluster` scheme, each cleaned dataset is partitioned into 10 subsets of nearly equal size with
 [chalcedon](https://github.com/rowansci/chalcedon): molecules are clustered by
@@ -211,7 +280,8 @@ The trained models are kept in `runs/<scheme>/` (not under version control, abou
 each), next to the exact command, the seed, the versions of Chemprop and torch,
 the training log and the checksums of the model and of the training file. Each
 repeat also has the training file given to Chemprop (`fold.csv`) and the list
-of held-back molecules (`held_back.csv`). A finished job is never repeated. If
+of held-back molecules (`held_back.csv`). `uqbench train` is the only command
+that trains. A finished job is never repeated. If
 the configuration or the data change afterwards, the finished jobs that no
 longer match are reported and nothing is trained until they are removed.
 
@@ -228,31 +298,42 @@ reference for the later stages.
 ## Stage 4: prediction
 
 ```bash
-uv run uqbench predict --dry-run                # list the repeats to predict
+uv run uqbench predict --dry-run                # list the models to predict
 uv run uqbench predict --gpus 0,1,2,3,4,5,6     # everything; resumes where it stopped
 ```
 
-For every dataset and repeat, the held-back molecules are given to all its
-trained models, and the raw outputs are written to
-`predictions/<scheme>/<dataset>/repeat_<r>.csv` (not under version control): the
-prediction of each ensemble member, the mean and variance of 10 predictions
-with dropout active, the mean and variance of the mean-variance model, the four
-outputs of the evidential model, and the two quantiles of each quantile model.
-Nothing is calibrated at this stage. The columns are described at the top of
-[`src/uqbench/predict.py`](src/uqbench/predict.py).
+For every dataset and repeat, the held-back molecules are given to its trained
+models, and the raw outputs are written to
+`predictions/<scheme>/<dataset>/repeat_<r>/` (not under version control), one
+file per model: `keys.csv` has the molecules, with the name and the reference
+value of each target, and `<model>.csv` has the outputs of one model, row for
+row. The outputs are the prediction of each ensemble member, the mean and
+variance of 10 predictions with dropout active, the mean and variance of the
+mean-variance model, the four outputs of the evidential model, and the two
+quantiles of each quantile model. Nothing is calibrated at this stage. The
+columns are described at the top of
+[`src/uqbench/predict.py`](src/uqbench/predict.py). Next to each file, a
+`.json` record gives the checksums of the model, of the molecules and of the
+file itself.
 
 The data reach the models through Chemprop's own functions, as in
 `chemprop predict`. Each model file is compared with the checksum recorded
-after training before it is used. A repeat is predicted again only if its
-models, its molecules or the settings changed.
+after training before it is used. A model is predicted once: `uqbench predict`
+is the only command that predicts, and it predicts only the models that have
+no prediction file, so a new model adds a file and leaves the others as they
+are. A prediction file that does not belong to the present model of its name
+(the model was trained again, or the molecules changed) is reported and left
+in place.
 [`data/reports/cluster/prediction_manifest.csv`](data/reports/cluster/prediction_manifest.csv)
-lists the prediction files with their checksums.
+lists the prediction files with their checksums. The later stages read the
+predictions through this list, compare every file with its checksum, and need
+neither the models nor a GPU.
 
 ## Stage 5: calibration and metrics
 
 ```bash
-uv run uqbench metrics             # all predicted datasets; no GPU needed
-uv run uqbench metrics delaney
+uv run snakemake metrics           # all predicted datasets, both schemes; no GPU needed
+uv run uqbench metrics delaney     # one dataset of one scheme, whatever is up to date
 ```
 
 The held-back molecules of each repeat are divided into a calibration set and
@@ -294,8 +375,9 @@ deviation over the 5 repeats. The exact definitions are at the top of
 [`src/uqbench/metrics.py`](src/uqbench/metrics.py).
 
 `uv run snakemake metrics` brings the tables and summaries up to date: it
-evaluates only the repeats whose predictions or settings
-([`config/analysis.yaml`](config/analysis.yaml)) changed.
+evaluates only the repeats whose prediction files or settings
+([`config/analysis.yaml`](config/analysis.yaml)) are newer than their results.
+The repeats evaluated are those the prediction manifest lists.
 
 ## Stage 6: figures
 

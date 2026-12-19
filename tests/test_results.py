@@ -121,3 +121,22 @@ def test_the_commands_of_the_results_store(source, tmp_path, capsys):
     with pytest.raises(SystemExit) as stop:  # no location: a message, not a traceback
         main(["--root", str(root), "results", "pull"])
     assert stop.value.code == 1 and "location" in capsys.readouterr().out
+
+
+def test_bundles_are_pulled_from_a_web_address(source, tmp_path):
+    import functools
+    import http.server
+    import threading
+
+    bundles = tmp_path / "bundles"
+    results.pack(source, bundles)
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(bundles))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        root = clone(source, tmp_path)
+        address = f"http://127.0.0.1:{server.server_address[1]}"
+        assert results.pull(root, address + "/") and results.verify(root)
+        assert not results.pull(clone(source, tmp_path, "other"), address + "/nowhere")
+    finally:
+        server.shutdown()

@@ -13,3 +13,6 @@ results/
 
 # Records Snakemake keeps of what it ran.
 .snakemake/
+
+# Bundles downloaded by `uqbench results pull`.
+.results/
