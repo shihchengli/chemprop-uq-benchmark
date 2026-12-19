@@ -46,8 +46,14 @@ PARTITIONED = [name for name, spec in DATASETS.items() if spec.get("split", True
 SPLITS = load_split_parameters(ROOT)
 SCHEMES = SPLITS["schemes"]
 ANALYSIS = str(ANALYSIS_CONFIG)
-# The repeats that have predictions: the ones the manifest of each scheme lists.
-FOLDS = {scheme: store.manifest_folds(ROOT, scheme) for scheme in SCHEMES}
+# The prediction files that the manifest of each scheme lists, by (dataset, repeat).
+PREDICTIONS = {scheme: {} for scheme in SCHEMES}
+for _scheme in SCHEMES:
+    for _row in store.read_manifest(ROOT, _scheme).itertuples():
+        _file = store.model_file(_scheme, _row.dataset, int(_row.repeat), _row.model)
+        PREDICTIONS[_scheme].setdefault((_row.dataset, int(_row.repeat)), []).append(str(_file))
+# The repeats that have predictions.
+FOLDS = {scheme: list(PREDICTIONS[scheme]) for scheme in SCHEMES}
 # Source files that are downloaded (the others are kept in the repository).
 DOWNLOADS = {source["filename"]: name for name, source in SOURCES.items() if "path" not in source}
 
@@ -63,12 +69,31 @@ def source_file(wildcards):
 
 def prediction_files(scheme, dataset, repeat):
     """The prediction files of a repeat that the manifest lists. They are not made here: stop if one is missing."""
-    files = store.repeat_files(ROOT, scheme, dataset, int(repeat))
-    missing = [relative(path) for path in files if not path.exists()]
+    files = PREDICTIONS[scheme].get((dataset, int(repeat)), [])
+    missing = [path for path in files if not (ROOT / path).exists()]
     if not files or missing:
         what = f"{missing[0]} is not here" if missing else f"{scheme} {dataset} repeat {repeat} has no predictions in the manifest"
         raise WorkflowError(f"{what}. {store.HOW_TO_GET}")
-    return [relative(path) for path in files]
+    return files
+
+
+def from_predictions(files, schemes):
+    """The input of a target that is built from the predictions of some schemes.
+
+    The prediction files are looked for first, so that the target stops with
+    the way to get them even where files it asks for are already there (the
+    summaries are kept in the repository).
+    """
+
+    def inputs(wildcards):
+        for scheme in schemes:
+            if not FOLDS[scheme]:
+                raise WorkflowError(f"{scheme}: no predictions in the manifest. {store.HOW_TO_GET}")
+            for dataset, repeat in FOLDS[scheme]:
+                prediction_files(scheme, dataset, repeat)
+        return expand(files, scheme=schemes)
+
+    return inputs
 
 
 wildcard_constraints:
@@ -86,7 +111,7 @@ STAGES = {
 rule all:
     """The metric tables and the figures of every scheme, from the stored predictions."""
     input:
-        [expand(files, scheme=SCHEMES) for files in STAGES.values()],
+        from_predictions(sum(STAGES.values(), []), SCHEMES),
 
 
 # The targets below are for every scheme; add `_<scheme>` for one scheme only,
@@ -94,13 +119,13 @@ rule all:
 rule metrics:
     """The measures of the uncertainties: the full tables and their summaries."""
     input:
-        expand(STAGES["metrics"], scheme=SCHEMES),
+        from_predictions(STAGES["metrics"], SCHEMES),
 
 
 rule figures:
     """The figures of the manuscript and its Supporting Information."""
     input:
-        expand(STAGES["figures"], scheme=SCHEMES),
+        from_predictions(STAGES["figures"], SCHEMES),
 
 
 for _stage, _files in STAGES.items():
@@ -110,7 +135,7 @@ for _stage, _files in STAGES.items():
             name:
                 f"{_stage}_{_scheme}"
             input:
-                expand(_files, scheme=_scheme),
+                from_predictions(_files, [_scheme]),
 
 
 rule data:
