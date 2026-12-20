@@ -113,7 +113,7 @@ def test_split_check_detects_a_changed_summary(root):
     assert not split_all(root, check=True)
 
 
-def test_finished_jobs_are_done_until_their_plan_changes(root, monkeypatch):
+def test_finished_jobs_are_done_until_their_plan_changes(root, monkeypatch, capsys):
     import json
 
     from uqbench import train
@@ -148,6 +148,21 @@ def test_finished_jobs_are_done_until_their_plan_changes(root, monkeypatch):
     assert train.job_state(root, changed) == "stale"
     monkeypatch.setattr(train, "run_job", lambda *args: pytest.fail("nothing may be trained while jobs are stale"))
     assert not train.train_all(root)
+
+    # The training file of a repeat is a record: if the data no longer give it, it is kept and reported.
+    (root / "config" / "training.yaml").write_text(
+        yaml.safe_dump({"repeats": 1, "epochs": 3, "methods": {"mve": {"task": "regression-mve"}}})
+    )
+    files = [output.parent / "fold.csv", output.parent / "held_back.csv"]
+    for file in files:
+        file.write_text(file.read_text() + "from,other,data\n")
+    record = json.loads((output / "job.json").read_text()) | {"fold_sha256": train.sha256_of(files[0])}
+    (output / "job.json").write_text(json.dumps(record))
+    kept = [file.read_bytes() for file in files]
+    capsys.readouterr()
+    assert not train.train_all(root, dry_run=True) and not train.train_all(root)
+    assert [file.read_bytes() for file in files] == kept
+    assert "runs/cluster/example/repeat_0" in capsys.readouterr().out
 
 
 def test_held_back_molecules_are_the_ones_predicted(root):
@@ -196,7 +211,7 @@ def test_schemes_are_kept_apart(root):
         train.list_jobs(root, scheme="scaffold")
 
 
-def test_predictions_are_added_model_by_model_and_never_redone(root, monkeypatch):
+def test_predictions_are_added_model_by_model_and_never_redone(root, monkeypatch, capsys):
     """A new model adds a prediction file; the files of the other models are left as they are."""
     import json
 
@@ -244,6 +259,11 @@ def test_predictions_are_added_model_by_model_and_never_redone(root, monkeypatch
     methods["dropout"] = {"task": "regression", "options": {"dropout": 0.1}}
     jobs = configure()
     assert predict.fold_state(root, "example", 0) == "pending"
+    from uqbench import metrics
+
+    predict.write_manifest(root)
+    capsys.readouterr()  # a repeat that lacks a model of the configuration is not analysed
+    assert not metrics.metrics_job(root, "example", 0) and "dropout" in capsys.readouterr().out
     predict.predict_fold(root, "example", 0)
     assert asked == ["mve", "dropout"]  # the new model only
     assert (mve.read_bytes(), mve.stat().st_mtime_ns) == before
@@ -265,7 +285,7 @@ def test_predictions_are_added_model_by_model_and_never_redone(root, monkeypatch
     assert not predict.predict_all(root, dry_run=True)
 
 
-def test_manifests_keep_what_is_not_on_this_machine(root):
+def test_manifests_keep_what_is_not_on_this_machine(root, monkeypatch, capsys):
     """Where the models or the predictions are absent (a clone), writing the manifests loses nothing."""
     import json
     import shutil
@@ -290,8 +310,19 @@ def test_manifests_keep_what_is_not_on_this_machine(root):
     files = [root / train.manifest_path("cluster"), root / store.manifest_path("cluster")]
     written = [file.read_bytes() for file in files]
 
-    shutil.rmtree(root / "runs")
+    # Predictions that the manifest lists and that are not here are not predicted again.
     shutil.rmtree(root / "predictions")
+    assert predict.model_state(root, job) == "elsewhere"
+    monkeypatch.setattr(predict, "predict_models", lambda *args: pytest.fail("the predictions exist elsewhere"))
+    predict.predict_fold(root, "example", 0)
+    assert predict.predict_all(root, dry_run=True) and "uqbench results pull" in capsys.readouterr().out
+    assert not (root / "predictions").exists()
+
+    # Nor are models that the manifest lists and that are not here trained again.
+    shutil.rmtree(root / "runs")
+    monkeypatch.setattr(train, "run_job", lambda *args: pytest.fail("the model exists elsewhere"))
+    assert train.train_all(root) and "uqbench results pull" in capsys.readouterr().out
+    assert not (root / job.path).exists()
     pd.testing.assert_frame_equal(train.write_manifest(root).astype(str), models.astype(str))
     pd.testing.assert_frame_equal(predict.write_manifest(root).astype(str), predictions.astype(str))
     assert [file.read_bytes() for file in files] == written

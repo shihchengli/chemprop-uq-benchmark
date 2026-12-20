@@ -71,9 +71,9 @@ from .metrics import (
     mean_and_variance,
     normal_quantile,
     quantile_levels,
+    repeat_predictions,
     results_dir,
 )
-from . import store
 from .split import DEFAULT_SCHEME
 from .train import load_training
 
@@ -213,7 +213,7 @@ def level_label(alpha: float) -> str:
 
 @lru_cache(maxsize=8)
 def load_predictions(root: Path, dataset: str, repeat: int, scheme: str) -> pd.DataFrame:
-    return store.load_predictions(root, scheme, dataset, repeat)
+    return repeat_predictions(root, scheme, dataset, repeat)
 
 
 def target_table(root: Path, dataset: str, target: str | None, repeat: int, scheme: str) -> pd.DataFrame:

@@ -34,7 +34,11 @@ def with_predictions(root: Path) -> Path:
     """Replace the manifests by one small repeat of one dataset and write its prediction files."""
     from test_metrics import predictions
 
-    table = predictions(n=400)
+    from uqbench.train import list_jobs
+
+    configured = [job.model for job in list_jobs(root, ["delaney"], [0])]
+    alphas = [float(model.removeprefix("quantile_")) for model in configured if model.startswith("quantile_")]
+    table = predictions(n=400, alphas=alphas)
     table.insert(2, "target", "logSolubility")
     keys = ["id", "subset", "target", "y"]
     models = list(dict.fromkeys(store.model_of_column(name) for name in table if name not in keys))
@@ -45,6 +49,7 @@ def with_predictions(root: Path) -> Path:
             columns = table[[name for name in table if name not in keys and store.model_of_column(name) == model]]
             store.write_model(root, scheme, "delaney", 0, model, columns, {})
         store.write_manifest(root, scheme, [("delaney", 0, model) for model in models])
+    assert set(models) == set(configured)
     return root
 
 

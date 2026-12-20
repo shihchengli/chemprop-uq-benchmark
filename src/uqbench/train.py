@@ -189,8 +189,17 @@ def fold_frame(molecules: pd.DataFrame, split: pd.DataFrame, repeat: int, n_subs
     return frame[frame["split"] != "held_back"].reset_index(drop=True)
 
 
+class FoldError(RuntimeError):
+    """The training file of a repeat is not the one the present data and partition give."""
+
+
 def write_fold(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> Path:
-    """Write the fold file of a dataset and repeat in one scheme, after verifying its inputs."""
+    """Write the fold file of a dataset and repeat in one scheme, after verifying its inputs.
+
+    The fold file and the list of held-back molecules are records of what the
+    models of the repeat were trained on. If they are there, they are compared
+    with what would be written and never replaced.
+    """
     recorded = read_rows(root, split_report_dir(scheme))
     split_path = root / splits_dir(scheme) / f"{dataset}.csv"
     verify(split_path, recorded[dataset]["sha256"])
@@ -203,18 +212,19 @@ def write_fold(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHE
     path = root / fold_dir(scheme, dataset, repeat) / "fold.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
     held_back = sorted(set(pd.read_csv(split_path)["id"]) - set(fold["id"]))
-    _write_if_changed(path, fold.to_csv(index=False, lineterminator="\n"))
-    _write_if_changed(path.with_name("held_back.csv"), "id\n" + "".join(f"{name}\n" for name in held_back))
+    files = {
+        path: fold.to_csv(index=False, lineterminator="\n"),
+        path.with_name("held_back.csv"): "id\n" + "".join(f"{name}\n" for name in held_back),
+    }
+    for file, text in files.items():
+        if file.exists() and file.read_text() != text:
+            raise FoldError(f"{file.relative_to(root)} is not what the present data and partition give")
+    for file, text in files.items():
+        if not file.exists():
+            partial = file.with_name(f"{file.name}.{os.getpid()}.part")
+            partial.write_text(text)
+            partial.replace(file)
     return path
-
-
-def _write_if_changed(path: Path, text: str) -> None:
-    """Write a file in one step, and only if its content would change."""
-    if path.exists() and path.read_text() == text:
-        return
-    partial = path.with_name(f"{path.name}.{os.getpid()}.part")
-    partial.write_text(text)
-    partial.replace(path)
 
 
 def chemprop_command(
@@ -393,8 +403,27 @@ def train_all(
 ) -> bool:
     """Train every job of a scheme for the named datasets and repeats. Return True if none failed."""
     jobs = list_jobs(root, datasets, repeats, scheme)
+    # Models that the manifest lists and that are not on this machine are kept elsewhere: they are not trained again.
+    listed = root / manifest_path(scheme)
+    listed = pd.read_csv(listed, dtype=str, keep_default_na=False) if listed.exists() else pd.DataFrame()
+    listed = {(row["dataset"], int(row["repeat"]), row["model"]) for row in listed.to_dict("records")}
+    elsewhere = [job for job in jobs if (job.dataset, job.repeat, job.model) in listed and not (root / job.path).exists()]
+    jobs = [job for job in jobs if job not in elsewhere]
+    if elsewhere:
+        print(f"{len(elsewhere)} models are listed in {manifest_path(scheme)} and are not on this machine.")
+        print("They are not trained again; get them with `uqbench results pull <location> --models`.")
+    changed = []
     for dataset, repeat in sorted({(job.dataset, job.repeat) for job in jobs}):
-        write_fold(root, dataset, repeat, scheme)
+        try:
+            write_fold(root, dataset, repeat, scheme)
+        except FoldError:
+            changed.append(fold_dir(scheme, dataset, repeat))
+    if changed:
+        print(f"The training files of {len(changed)} repeats are not what the present data and partition give.")
+        print("They are kept, and nothing is trained. Move these directories away to train on the present data:")
+        for directory in changed:
+            print(f"  {directory}")
+        return False
     states = {job: job_state(root, job) for job in jobs}
     pending = [job for job in jobs if states[job] == "pending"]
     stale = [job for job in jobs if states[job] == "stale"]

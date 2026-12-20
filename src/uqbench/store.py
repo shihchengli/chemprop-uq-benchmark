@@ -45,7 +45,7 @@ MANIFEST_COLUMNS = ["dataset", "repeat", "model", "rows", "sha256"]
 # Endings of the output columns of a model that has several (see uqbench.predict.output_columns).
 ENDINGS = ("_mean", "_var", "_v", "_alpha", "_beta", "_lower", "_upper")
 HOW_TO_GET = (
-    "Get the published predictions with `uqbench results pull`, "
+    "Get the published predictions with `uqbench results pull <location>`, "
     "or produce them with `uqbench train` and `uqbench predict`."
 )
 
@@ -121,6 +121,12 @@ def read_manifest(root: Path, scheme: str = DEFAULT_SCHEME) -> pd.DataFrame:
     return manifest if "model" in manifest else pd.DataFrame(columns=MANIFEST_COLUMNS)
 
 
+def listed(root: Path, scheme: str = DEFAULT_SCHEME) -> set[tuple[str, int, str]]:
+    """Return the (dataset, repeat, model) that the manifest lists."""
+    manifest = read_manifest(root, scheme)
+    return set(zip(manifest["dataset"], manifest["repeat"].astype(int), manifest["model"]))
+
+
 def write_manifest(root: Path, scheme: str, entries: list[tuple[str, int, str]], kept: set[tuple[str, int, str]] = frozenset()) -> pd.DataFrame:
     """List the files of the given (dataset, repeat, model) in the manifest, each repeat after its ``keys``.
 
@@ -185,61 +191,70 @@ def load_predictions(root: Path, scheme: str, dataset: str, repeat: int) -> pd.D
 def migrate(root: Path, scheme: str = DEFAULT_SCHEME) -> int:
     """Divide the prediction files of the layout before this one (one file per repeat) into files per model.
 
-    Each file is first compared with the checksum of the old manifest. The new
-    files hold the same text, value for value: putting them side by side gives
-    the old file again, byte for byte, which is checked before the old file is
-    moved to ``predictions/_superseded``. Return the number of repeats done.
-
-    If it is interrupted, it can be run again: once the manifest is the new
-    one, an old file that is still in its place is only compared with the
-    files it was divided into, and moved.
+    The new files hold the same text, value for value: putting them side by
+    side gives the old file again, byte for byte. Every file is checked before
+    anything is written: against the checksum of the old manifest, or, where
+    the manifest is already the new one (it came with the repository, or the
+    division was interrupted), each divided file against its line there. The
+    old files are then moved to ``predictions/_superseded``. Return the number
+    of repeats divided.
     """
     path = root / manifest_path(scheme)
-    known = pd.read_csv(path) if path.exists() else pd.DataFrame()
-    divided_before = "model" in known
-    checksums = {} if divided_before else {(row.dataset, int(row.repeat)): row.sha256 for row in known.itertuples()}
-    order = list(checksums)
+    known = pd.read_csv(path, dtype={"model": str}) if path.exists() else pd.DataFrame()
+    new_manifest = "model" in known
+    if new_manifest:
+        checksums = {(row.dataset, int(row.repeat), row.model): row.sha256 for row in known.itertuples()}
+    else:
+        checksums = {(row.dataset, int(row.repeat)): row.sha256 for row in known.itertuples()}
+    order = list(dict.fromkeys(key[:2] for key in checksums))
+    old_files = list((root / PREDICTIONS_DIR / scheme).glob("*/repeat_*.csv"))
+    folds = {old: (old.parent.name, int(old.stem.removeprefix("repeat_"))) for old in old_files}
+    old_files.sort(key=lambda old: (order.index(folds[old]) if folds[old] in order else len(order), folds[old]))
+
     plans = []
-    for old in (root / PREDICTIONS_DIR / scheme).glob("*/repeat_*.csv"):
-        dataset, repeat = old.parent.name, int(old.stem.removeprefix("repeat_"))
-        if not divided_before and checksums.get((dataset, repeat)) != sha256_of(old):
-            raise PredictionError(f"{old.relative_to(root)} differs from the manifest ({manifest_path(scheme)}); nothing was divided")
-        plans.append((old, dataset, repeat))
-    plans.sort(key=lambda plan: (order.index(plan[1:]) if plan[1:] in order else len(order), plan[1:]))
-
-    entries = [(dataset, repeat, file.stem) for dataset, repeat in manifest_folds(root, scheme) for file in repeat_files(root, scheme, dataset, repeat)[1:]]
-    for old, dataset, repeat in plans:
+    for old in old_files:
+        dataset, repeat = folds[old]
+        refusal = f"{old.relative_to(root)} differs from the manifest ({manifest_path(scheme)}); nothing was divided"
+        if not new_manifest and checksums.get((dataset, repeat)) != sha256_of(old):
+            raise PredictionError(refusal)
         table = pd.read_csv(old, dtype=str, keep_default_na=False)
-        if divided_before:
-            models = [file.stem for file in repeat_files(root, scheme, dataset, repeat)[1:]]
-        else:
-            saved = json.loads(old.with_suffix(".json").read_text())
-            models = list(dict.fromkeys(model_of_column(name) for name in table if model_of_column(name) in saved["models"]))
-        keys = [name for name in table if model_of_column(name) not in models]
-        if list(table) != keys + [name for model in models for name in table if model_of_column(name) == model]:
-            raise PredictionError(f"{old.relative_to(root)}: the columns of a model are not together")
-        if not divided_before:
-            common = {"dataset": dataset, "repeat": repeat, "format": FORMAT}
-            common |= {name: saved[name] for name in ("held_back_sha256", "processed_sha256")}
-            write_keys(root, scheme, dataset, repeat, table[keys], common)
-            for model in models:
-                record = common | {"model": model, "model_sha256": saved["models"][model]}
-                record |= {"dropout_samples": saved["dropout_samples"]} if model == "dropout" else {}
-                record |= {name: saved[name] for name in ("chemprop", "torch")}
-                columns = table[[name for name in table if model_of_column(name) == model]]
-                write_model(root, scheme, dataset, repeat, model, columns, record)
-            entries += [(dataset, repeat, model) for model in models]
-        files = [root / model_file(scheme, dataset, repeat, name) for name in [KEYS, *models]]
-        parts = [pd.read_csv(file, dtype=str, keep_default_na=False) for file in files if file.exists()]
-        if len(parts) != len(files) or _text(pd.concat(parts, axis=1)) != old.read_bytes():
+        record = old.with_suffix(".json")
+        saved = json.loads(record.read_text()) if record.exists() else None  # None: moved already, before an interruption
+        if saved is None and not new_manifest:
+            raise PredictionError(f"{record.relative_to(root)} is not here; nothing was divided")
+        known_models = [key[2] for key in checksums if key[:2] == (dataset, repeat)] if saved is None else saved["models"]
+        names = {name: model_of_column(name) for name in table}
+        models = list(dict.fromkeys(model for model in names.values() if model in known_models))
+        parts = {KEYS: table[[name for name in table if names[name] not in models]]}
+        parts |= {model: table[[name for name in table if names[name] == model]] for model in models}
+        if _text(pd.concat(parts.values(), axis=1)) != old.read_bytes():
             raise PredictionError(f"{old.relative_to(root)}: the divided files do not give the original back")
+        if new_manifest and any(
+            checksums.get((dataset, repeat, name)) != hashlib.sha256(_text(part)).hexdigest() for name, part in parts.items()
+        ):
+            raise PredictionError(refusal)
+        files = {name: root / model_file(scheme, dataset, repeat, name) for name in parts}
+        if saved is None and any(not file.exists() or file.read_bytes() != _text(parts[name]) for name, file in files.items()):
+            raise PredictionError(f"{record.relative_to(root)} is not here and the divided files are not complete; nothing was divided")
+        plans.append((old, dataset, repeat, parts, saved))
 
-    if plans and not divided_before:
-        write_manifest(root, scheme, entries)
-    for old, dataset, _ in plans:
+    for old, dataset, repeat, parts, saved in plans:
+        if saved is None:
+            continue  # divided before the interruption, and compared above
+        common = {"dataset": dataset, "repeat": repeat, "format": FORMAT}
+        common |= {name: saved[name] for name in ("held_back_sha256", "processed_sha256")}
+        write_keys(root, scheme, dataset, repeat, parts[KEYS], common)
+        for model in list(parts)[1:]:
+            record = common | {"model": model, "model_sha256": saved["models"][model]}
+            record |= {"dropout_samples": saved["dropout_samples"]} if model == "dropout" else {}
+            record |= {name: saved[name] for name in ("chemprop", "torch")}
+            write_model(root, scheme, dataset, repeat, model, parts[model], record)
+    if plans and not new_manifest:
+        write_manifest(root, scheme, [(dataset, repeat, model) for _, dataset, repeat, parts, _ in plans for model in list(parts)[1:]])
+    for old, dataset, *_ in plans:
         kept = root / SUPERSEDED_DIR / scheme / dataset
         kept.mkdir(parents=True, exist_ok=True)
-        for file in (old, old.with_suffix(".json"), old.with_suffix(".log")):
+        for file in (old.with_suffix(".json"), old.with_suffix(".log"), old):  # the predictions last: they mark what is left to do
             if file.exists():
                 file.replace(kept / file.name)
     return len(plans)

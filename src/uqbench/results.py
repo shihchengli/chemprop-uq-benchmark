@@ -24,6 +24,7 @@ analysis needs the predictions only.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
@@ -142,13 +143,22 @@ def pack(root: Path, directory: Path, models: bool = False) -> list[Path]:
         for scheme in schemes_of(root):
             path = directory / bundle_name(kind, scheme)
             partial = path.with_name(path.name + ".part")
-            with tarfile.open(partial, "w:gz") as bundle:
-                for name in sorted(expected(root, scheme, kind)):
-                    bundle.add(root / name, arcname=str(name), recursive=False)
+            # No names, numbers or times of this machine: the same files give the same bundle.
+            with open(partial, "wb") as file, gzip.GzipFile(filename="", mode="wb", fileobj=file, mtime=0) as packed:
+                with tarfile.open(fileobj=packed, mode="w") as bundle:
+                    for name in sorted(expected(root, scheme, kind)):
+                        bundle.add(root / name, arcname=str(name), recursive=False, filter=_anonymous)
             partial.replace(path)
             print(f"{path}: {len(expected(root, scheme, kind))} files")
             written.append(path)
     return written
+
+
+def _anonymous(member: tarfile.TarInfo) -> tarfile.TarInfo:
+    member.uid = member.gid = member.mtime = 0
+    member.uname = member.gname = ""
+    member.mode = 0o644
+    return member
 
 
 def location_of(root: Path, location: str | None) -> str:

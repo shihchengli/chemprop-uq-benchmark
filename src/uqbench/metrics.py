@@ -78,7 +78,8 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from .store import HOW_TO_GET, PredictionError, load_predictions, manifest_folds
+from .store import HOW_TO_GET, PredictionError, listed, load_predictions, manifest_folds
+from .train import list_jobs
 from .reports import write_if_changed
 from .split import DEFAULT_SCHEME, scheme_reports_dir
 
@@ -275,12 +276,30 @@ def evaluate_draw(
     return sigma_rows, interval_rows
 
 
+def repeat_predictions(root: Path, scheme: str, dataset: str, repeat: int) -> pd.DataFrame:
+    """Return the predictions of a repeat, which must have every model of the configuration.
+
+    A repeat that lacks a model (not trained or not predicted yet) is refused,
+    so that no method is evaluated from a part of its models, such as an
+    ensemble of fewer members.
+    """
+    present = listed(root, scheme)
+    configured = [job.model for job in list_jobs(root, [dataset], [repeat], scheme)]
+    missing = [model for model in configured if (dataset, repeat, model) not in present]
+    if missing and len(missing) < len(configured):
+        raise PredictionError(
+            f"{scheme} {dataset} repeat {repeat}: the manifest has no predictions of {', '.join(missing)}. "
+            "Run `uqbench train` and `uqbench predict`, or take the models out of config/training.yaml."
+        )
+    return load_predictions(root, scheme, dataset, repeat)
+
+
 def evaluate_fold(
     root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Evaluate every target, protocol and draw of one repeat of a dataset."""
+    predictions = repeat_predictions(root, scheme, dataset, repeat)
     analysis = load_analysis(root)
-    predictions = load_predictions(root, scheme, dataset, repeat)
     alphas = quantile_levels(predictions)
     sigma_rows, interval_rows = [], []
     for target, table in predictions.groupby("target", sort=False):

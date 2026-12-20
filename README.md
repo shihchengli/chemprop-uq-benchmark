@@ -67,16 +67,22 @@ uv run uqbench predict --gpus 0,1               # only the models without predic
 uv run snakemake --cores 8
 ```
 
-`train` and `predict` do only what is not done: the existing models and
+`train` and `predict` work on one split scheme at a time (`--scheme random`
+for the other one), and do only what is not done: the existing models and
 prediction files stay as they are, byte for byte, and the manifests gain
-lines. If the configuration or the data no longer match a finished model or
-prediction file, the file is reported and left in place, and nothing is done
-in its stead until it is moved away by hand.
+lines. Models and predictions that the manifests list and that are not on this
+machine are not made again either; `results pull` gets them. If the
+configuration or the data no longer match a finished model, its training file
+or a prediction file, the file is reported and left in place, and nothing is
+done in its stead until it is moved away by hand. The analysis refuses a
+repeat that lacks a model of the configuration, so `snakemake` succeeds again
+once every repeat in the manifest has the new model.
 
 **Share the records.** `uv run uqbench results pack <directory>` writes
 `predictions-<scheme>.tar.gz` for each scheme (about 320 MB each), and
 `models-<scheme>.tar.gz` with `--models` (about 1.5 GB each), after checking
-every file against the manifests. `results pull <location>` takes a directory or a web address
+every file against the manifests. The bundles hold no name or date of the
+machine: the same files give the same bundles. `results pull <location>` takes a directory or a web address
 that holds these bundles; without a location it uses the one named as
 `location` in `config/results.yaml`. A file is installed only if it is the one
 the manifest lists, and a file that is already here is never replaced.
@@ -282,8 +288,9 @@ the training log and the checksums of the model and of the training file. Each
 repeat also has the training file given to Chemprop (`fold.csv`) and the list
 of held-back molecules (`held_back.csv`). `uqbench train` is the only command
 that trains. A finished job is never repeated. If
-the configuration or the data change afterwards, the finished jobs that no
-longer match are reported and nothing is trained until they are removed.
+the configuration or the data change afterwards, the finished jobs and the
+training files that no longer match are reported, kept as they are, and
+nothing is trained until they are moved away.
 
 Chemprop applies `--alpha` and `--v-kl` only when `--loss-function` is given
 too, and takes every unnamed column as a target, without saying so. The
@@ -328,6 +335,12 @@ in place.
 lists the prediction files with their checksums. The later stages read the
 predictions through this list, compare every file with its checksum, and need
 neither the models nor a GPU.
+
+A copy of the benchmark that has prediction files of the previous layout (one
+`repeat_<r>.csv` per repeat) is brought to this one with
+`uv run uqbench migrate-predictions`, once per scheme. The values are not
+changed: every divided file is compared with the manifest before anything is
+written, and the old files are kept in `predictions/_superseded/`.
 
 ## Stage 5: calibration and metrics
 

@@ -132,7 +132,7 @@ def test_an_interrupted_migration_can_be_finished(tmp_path):
     old.write_bytes(content)  # as if the original had not been moved yet
     assert store.migrate(tmp_path, "cluster") == 1 and not old.exists()
     old.write_bytes(content.replace(b"2.5", b"2.6"))
-    with pytest.raises(PredictionError, match="do not give the original back"):
+    with pytest.raises(PredictionError, match="differs from the manifest"):
         store.migrate(tmp_path, "cluster")
     assert old.exists()
 
@@ -144,3 +144,26 @@ def test_the_migration_command(tmp_path, capsys):
     main(["--root", str(tmp_path), "migrate-predictions"])
     assert "1 repeats divided" in capsys.readouterr().out
     assert store.manifest_folds(tmp_path, "cluster") == [("example", 0)]
+
+
+def test_the_old_files_are_divided_where_the_manifest_is_already_the_new_one(tmp_path):
+    """On a second machine, the repository brings the new manifest and the old files are still in place."""
+    import shutil
+
+    old = old_layout(tmp_path)
+    content, record = old.read_bytes(), old.with_suffix(".json").read_bytes()
+    store.migrate(tmp_path, "cluster")
+    manifest = (tmp_path / store.manifest_path("cluster")).read_bytes()
+    table = store.load_predictions(tmp_path, "cluster", "example", 0)
+    shutil.rmtree(tmp_path / "predictions")
+    old.parent.mkdir(parents=True)
+    old.write_bytes(content.replace(b"2.5", b"2.6"))  # not the file that the manifest describes
+    old.with_suffix(".json").write_bytes(record)
+    with pytest.raises(PredictionError, match="differs from the manifest"):
+        store.migrate(tmp_path, "cluster")
+    assert not (tmp_path / store.repeat_dir("cluster", "example", 0)).exists()
+
+    old.write_bytes(content)
+    assert store.migrate(tmp_path, "cluster") == 1 and not old.exists()
+    assert (tmp_path / store.manifest_path("cluster")).read_bytes() == manifest
+    pd.testing.assert_frame_equal(store.load_predictions(tmp_path, "cluster", "example", 0), table)

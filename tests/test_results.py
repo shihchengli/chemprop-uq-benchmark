@@ -140,3 +140,16 @@ def test_bundles_are_pulled_from_a_web_address(source, tmp_path):
         assert not results.pull(clone(source, tmp_path, "other"), address + "/nowhere")
     finally:
         server.shutdown()
+
+
+def test_bundles_do_not_depend_on_who_packs_them_or_when(source, tmp_path):
+    import tarfile
+
+    (first,) = results.pack(source, tmp_path / "first")
+    for file in (source / "predictions").rglob("*.csv"):
+        file.touch()
+    (second,) = results.pack(source, tmp_path / "second")
+    assert first.read_bytes() == second.read_bytes()
+    with tarfile.open(first) as bundle:
+        for member in bundle:
+            assert (member.uname, member.gname, member.uid, member.gid, member.mtime) == ("", "", 0, 0, 0)

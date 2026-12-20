@@ -54,7 +54,7 @@ def test_confidence_curve_of_a_perfect_ranking_has_no_area():
     assert sigma_metrics(error, np.zeros(101), error + 1e-9, ence_bins=10)["confidence_curve_area"] == pytest.approx(0)
 
 
-def predictions(n=4000, seed=1):
+def predictions(n=4000, seed=1, alphas=(0.3173, 0.1)):
     """Make model outputs for normal data whose models are all three times too confident."""
     generator = np.random.default_rng(seed)
     sigma = generator.uniform(0.5, 2.0, n)
@@ -72,7 +72,7 @@ def predictions(n=4000, seed=1):
         table[f"{method}_var"] = (sigma / 3) ** 2
     table["evidential_mean"], table["evidential_v"] = 0.0, 1.0
     table["evidential_alpha"], table["evidential_beta"] = 2.0, (sigma / 3) ** 2 / 2  # total variance (sigma / 3)**2
-    for alpha in (0.3173, 0.1):
+    for alpha in alphas:
         table[f"quantile_{alpha}_lower"] = -normal_quantile(1 - alpha) * sigma / 3
         table[f"quantile_{alpha}_upper"] = normal_quantile(1 - alpha) * sigma / 3
     return table
@@ -169,7 +169,7 @@ def test_conformal_calibration_of_variance_methods_moves_the_interval_ends():
     assert widths["mve"] == pytest.approx(np.mean(2 * (z * sigma[test] + shift)))
 
 
-def test_a_repeat_is_evaluated_from_its_prediction_files_alone(tmp_path, capsys):
+def test_a_repeat_is_evaluated_from_its_prediction_files_alone(tmp_path, capsys, monkeypatch):
     """The analysis needs the prediction files and their manifest: no models, folds or datasets."""
     import yaml
 
@@ -187,8 +187,14 @@ def test_a_repeat_is_evaluated_from_its_prediction_files_alone(tmp_path, capsys)
         columns = table[[name for name in table if name not in keys and store.model_of_column(name) == model]]
         store.write_model(tmp_path, "cluster", "example", 0, model, columns, {})
     store.write_manifest(tmp_path, "cluster", [("example", 0, model) for model in models])
+    from types import SimpleNamespace
 
-    assert metrics.metrics_all(tmp_path, workers=1)
+    def configured(root, datasets, repeats, scheme):  # the models of the configuration
+        return [SimpleNamespace(model=model) for model in models]
+
+    monkeypatch.setattr(metrics, "list_jobs", configured)
+    assert metrics.metrics_job(tmp_path, "example", 0)
+    metrics.write_tables(tmp_path)
     sigma = pd.read_csv(metrics.fold_file(tmp_path, "example", 0, "sigma"))
     assert set(sigma["method"]) == {"ensemble", "dropout", "mve", "evidential", "quantile"}
     assert set(sigma["draw"][sigma["protocol"] == "exchangeable"]) == {0}

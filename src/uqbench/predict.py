@@ -29,10 +29,12 @@ model; they work from these files.
 
 A model is predicted once. Only the models that have no prediction file yet
 are predicted, so training a new model adds a file and leaves the others as
-they are. A prediction file that does not belong to the present model of its
-name (the model was trained again, or the molecules changed) is a conflict: it
-is reported, left in place and not listed in the manifest, and nothing is
-predicted in its place until it is moved away by hand.
+they are. Predictions that the manifest lists and that are not on this machine
+are kept elsewhere and are not made again. A prediction file that does not
+belong to the present model of its name (the model was trained again, or the
+molecules changed) is a conflict: it is reported and left in place, the
+manifest keeps the line it has, and nothing is predicted in its place until
+the file is moved away by hand.
 
 The data are given to the models the way ``chemprop predict`` does, with the
 functions of Chemprop itself, and the species columns are given in the order
@@ -107,11 +109,13 @@ def model_plan(root: Path, job: Job) -> dict:
     return plan
 
 
-def model_state(root: Path, job: Job) -> str:
-    """Return ``untrained``, ``pending``, ``done`` or ``conflict``.
+def model_state(root: Path, job: Job, listed: set | None = None) -> str:
+    """Return ``untrained``, ``pending``, ``elsewhere``, ``done`` or ``conflict``.
 
     ``untrained``: no prediction file, and no finished model that matches the
     configuration. ``pending``: the model is there and has no prediction file.
+    ``elsewhere``: no prediction file here, but the manifest lists one: the
+    predictions exist and are not made again.
     ``done``: the prediction file is there, unaltered, and belongs to the
     present model (or the model is not here to compare with). ``conflict``:
     the prediction file is altered or was made with another model, other
@@ -122,6 +126,8 @@ def model_state(root: Path, job: Job) -> str:
     output = root / model_file(job.scheme, job.dataset, job.repeat, job.model)
     record = output.with_suffix(".json")
     if not (output.exists() or record.exists()):
+        if (job.dataset, job.repeat, job.model) in (store.listed(root, job.scheme) if listed is None else listed):
+            return "elsewhere"
         return "pending" if trained else "untrained"
     if not (output.exists() and record.exists()):
         return "conflict"
@@ -135,13 +141,14 @@ def model_state(root: Path, job: Job) -> str:
 
 def fold_states(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> dict[str, str]:
     """Return the state of every model of a repeat (see :func:`model_state`)."""
-    return {job.model: model_state(root, job) for job in list_jobs(root, [dataset], [repeat], scheme)}
+    listed = store.listed(root, scheme)
+    return {job.model: model_state(root, job, listed) for job in list_jobs(root, [dataset], [repeat], scheme)}
 
 
 def fold_state(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> str:
-    """Return the state of a repeat: ``conflict``, ``pending`` or ``untrained`` if any model is, else ``done``."""
+    """Return the state of a repeat: the first of ``conflict``, ``pending``, ``untrained`` and ``elsewhere`` that any model has, else ``done``."""
     states = set(fold_states(root, dataset, repeat, scheme).values())
-    return next((state for state in ("conflict", "pending", "untrained") if state in states), "done")
+    return next((state for state in ("conflict", "pending", "untrained", "elsewhere") if state in states), "done")
 
 
 def predict_models(root: Path, jobs: list[Job], frame: pd.DataFrame, targets: list[str], dropout_samples: int):
@@ -289,12 +296,11 @@ def write_manifest(root: Path, scheme: str = DEFAULT_SCHEME) -> pd.DataFrame:
     elsewhere, and a file that differs from its line is refused by the stages
     that read it. A model that is no longer in the configuration is left out.
     """
-    present = store.read_manifest(root, scheme)
-    present = set(zip(present["dataset"], present["repeat"].astype(int), present["model"]))
+    present = store.listed(root, scheme)
     entries, kept = [], set()
     for job in list_jobs(root, scheme=scheme):
         entry = (job.dataset, job.repeat, job.model)
-        if model_state(root, job) == "done":
+        if model_state(root, job, present) == "done":
             entries.append(entry)
         elif entry in present:
             entries.append(entry)
@@ -314,7 +320,8 @@ def predict_all(
     """Predict every trained model of a scheme that has no predictions. Return whether all models are done."""
     folds = sorted({(job.dataset, job.repeat) for job in list_jobs(root, datasets, repeats, scheme)})
     states = {fold: fold_states(root, *fold, scheme) for fold in folds}
-    count = {name: sum(state == name for models in states.values() for state in models.values()) for name in ("done", "pending", "untrained", "conflict")}
+    names = ("done", "pending", "untrained", "conflict", "elsewhere")
+    count = {name: sum(state == name for models in states.values() for state in models.values()) for name in names}
     pending = [fold for fold in folds if "pending" in states[fold].values()]
     print(f"{sum(count.values())} models in {len(folds)} repeats: {count['done']} already predicted, {count['pending']} to predict")
     if count["untrained"]:
@@ -323,8 +330,11 @@ def predict_all(
         untrained = [model for model, state in models.items() if state == "untrained"]
         if untrained:
             print(f"  {dataset} repeat {repeat}: {', '.join(untrained)}")
+    if count["elsewhere"]:
+        print(f"{count['elsewhere']} prediction files are listed in {manifest_path(scheme)} and are not on this machine.")
+        print("They are not predicted again; get them with `uqbench results pull <location>`.")
     if count["conflict"]:
-        print(f"{count['conflict']} prediction files do not belong to the present models. They are kept and not listed;")
+        print(f"{count['conflict']} prediction files do not belong to the present models. They are kept as they are;")
         print("move them away by hand to predict the present models:")
     for (dataset, repeat), models in states.items():
         for model, state in models.items():
