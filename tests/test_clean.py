@@ -180,3 +180,54 @@ def test_unnamed_species_is_an_error():
     raw = pd.DataFrame({"SMILES": ["CCO"], "value": [1.0], "kind": ["cat"]})
     with pytest.raises(ValueError, match="species"):
         clean_frame(raw, {**SPEC, "species": {"column": "kind", "values": {"rat": "rat"}}})
+
+
+def structure_archive(path, smiles, labels):
+    """A tar archive with a structure file (one record per SMILES, hydrogens included) and a file of labels."""
+    import io
+    import tarfile
+
+    from rdkit import Chem
+
+    blocks = []
+    for text in smiles:
+        mol = Chem.MolFromSmiles(text, sanitize=False)
+        mol.UpdatePropertyCache(strict=False)
+        blocks.append(Chem.MolToMolBlock(Chem.AddHs(mol), kekulize=False))
+    files = {"./set.sdf": "".join(block + "$$$$\n" for block in blocks), "./set.sdf.csv": "energy\n" + "".join(f"{value}\n" for value in labels)}
+    with tarfile.open(path, "w:gz") as archive:
+        for name, text in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(text.encode())
+            archive.addfile(member, io.BytesIO(text.encode()))
+    return {"structures": {"sdf": "./set.sdf", "labels": "./set.sdf.csv"}, "smiles": "smiles", "targets": {"energy": "energy"}}
+
+
+def test_structure_file_gives_one_row_per_record_with_its_label(tmp_path):
+    from uqbench.clean import read_source
+
+    spec = structure_archive(tmp_path / "set.tar.gz", ["CCO", "CC=NO", "c1ccccc1"], [-1.5, -2.5, -3.5])
+    table = read_source(tmp_path / "set.tar.gz", spec)
+    assert table["energy"].tolist() == [-1.5, -2.5, -3.5]
+    assert [canonical_smiles(text) for text in table["smiles"]] == ["CCO", "CC=NO", "c1ccccc1"]
+
+
+def test_structure_file_records_with_radicals_or_unreadable_are_unusable(tmp_path):
+    from uqbench.clean import read_source
+
+    # A radical left by the bond perception, a nitrogen with five bonds, a record with hydrogen only, and a good one.
+    spec = structure_archive(tmp_path / "set.tar.gz", ["C[CH][N]O", "[NH5]", "[H][H]", "CCO"], [1.0, 2.0, 3.0, 4.0])
+    table = read_source(tmp_path / "set.tar.gz", spec)
+    assert table["energy"].tolist() == [1.0, 2.0, 3.0, 4.0]
+    assert table["smiles"].tolist()[:2] == ["", ""]
+    frame, counts = clean_frame(table, spec)
+    assert frame["smiles"].tolist() == ["CCO"] and frame["energy"].tolist() == [4.0]
+    assert counts["rows_raw"] == 4 and counts["rows_unusable_smiles"] == 3
+
+
+def test_structure_file_and_labels_of_different_lengths_are_refused(tmp_path):
+    from uqbench.clean import read_source
+
+    spec = structure_archive(tmp_path / "set.tar.gz", ["CCO", "CC"], [1.0, 2.0, 3.0])
+    with pytest.raises(ValueError, match="2 records.*3 labels"):
+        read_source(tmp_path / "set.tar.gz", spec)

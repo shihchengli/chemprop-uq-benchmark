@@ -162,7 +162,7 @@ seeded generator, so it is the same in every run; the archive's own script
 draws unseeded noise. The noise-free column `h298` is kept for every molecule.
 This dataset keeps the partition of Heid et al. and is not clustered in stage 2.
 
-Two datasets differ from the files commonly redistributed:
+Three datasets differ from the files commonly redistributed:
 
 - **PPBR**: the Therapeutics Data Commons file mixes five species and is
   cleaned as described under *Species*.
@@ -170,6 +170,20 @@ Two datasets differ from the files commonly redistributed:
   hepatocyte assay without saying which row is which. This dataset is rebuilt
   from the two assays in ChEMBL (CHEMBL3301371, rat, and CHEMBL3301372, human),
   which gives the species of every row and the `<` and `>` flags.
+- **QM7**: the MoleculeNet file `qm7.csv` gives about a fifth of its molecules
+  the atomization energy of another molecule. It was made from a structure
+  file that has four extra records (hydrogen only) among the 7,165 molecules,
+  and the energies were assigned by position, so that every molecule after
+  record 5,716 has the energy of the molecule 2 or 4 records further on. This
+  dataset is built from the file DeepChem published in January 2026
+  (`gdb7_v2.tar.gz`, pull request 4489 of DeepChem), which has the structure
+  file without the extra records and the energies of the original QM7 file,
+  row for row. The SMILES are written from the bonds of the structure file,
+  without stereochemistry. The 331 records that RDKit cannot read are left
+  out, as in the MoleculeNet file, and so are the 577 records with unpaired
+  electrons (for example `C[CH][N]O` for the oxime `CC=NO`), which are
+  mistakes of the program that assigned the bonds. This leaves 6,257
+  molecules.
 
 ### ChEMBL extract
 

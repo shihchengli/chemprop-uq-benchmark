@@ -34,12 +34,20 @@ A dataset may also define noisy copies of a target (``noise`` in the
 configuration). The noise is Gaussian, drawn from a seeded generator for the
 molecules in order of their id, so it depends only on the set of molecules.
 
+A dataset may come as a structure file with a separate file of labels
+(``structures`` in the configuration; QM7). Record *i* of the structure file
+then takes label *i*, and its SMILES is written from the bonds of the record,
+without stereochemistry. A record that RDKit cannot read, or whose bonds leave
+an atom with unpaired electrons, gets no SMILES and is dropped in step 3.
+
 Each run first verifies the checksum of the raw file it reads. ``check`` mode
 writes nothing and compares the result with the committed summary report and
 with the processed file on disk.
 """
 
 import hashlib
+import io
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -178,6 +186,37 @@ def noisy_target(frame: pd.DataFrame, rule: dict) -> pd.Series:
     return target + scale * np.random.default_rng(rule["seed"]).standard_normal(len(frame))
 
 
+def read_structures(path: Path, spec: dict) -> pd.DataFrame:
+    """Read a dataset given as a structure file (SDF) and a file of labels, both in a tar archive.
+
+    Record *i* takes row *i* of the labels, so the two files must have the same
+    length. The SMILES of a record is written from its bonds, without hydrogens
+    and without stereochemistry. It is empty, which the cleanup counts as
+    unusable, if RDKit cannot read the record or if an atom of it has unpaired
+    electrons: a radical in a set of closed-shell molecules is a mistake of the
+    program that assigned the bonds.
+    """
+    members = spec["structures"]
+    with tarfile.open(path) as archive:
+        records = archive.extractfile(members["sdf"]).read().decode()
+        labels = pd.read_csv(io.BytesIO(archive.extractfile(members["labels"]).read()), encoding="utf-8-sig")
+    supplier = Chem.SDMolSupplier()
+    RDLogger.DisableLog("rdApp.*")
+    try:
+        supplier.SetData(records, sanitize=True, removeHs=False)
+        smiles = []
+        for molecule in supplier:
+            if molecule is None or any(atom.GetNumRadicalElectrons() for atom in molecule.GetAtoms()):
+                smiles.append("")
+            else:
+                smiles.append(Chem.MolToSmiles(Chem.RemoveHs(molecule), isomericSmiles=False))
+    finally:
+        RDLogger.EnableLog("rdApp.*")
+    if len(smiles) != len(labels):
+        raise ValueError(f"{path.name}: {len(smiles)} records in {members['sdf']} and {len(labels)} labels in {members['labels']}")
+    return labels.assign(**{spec["smiles"]: smiles})
+
+
 def read_source(path: Path, spec: dict | None = None) -> pd.DataFrame:
     """Read the raw table of a dataset.
 
@@ -185,9 +224,12 @@ def read_source(path: Path, spec: dict | None = None) -> pd.DataFrame:
     dataset names a ``member``, the source is a zip archive and the table is
     that file inside it. With ``row_subsets``, only the rows listed in the
     archive's index files are kept (each file is one line of 0-based row
-    numbers), and a column records which file a row came from.
+    numbers), and a column records which file a row came from. With
+    ``structures``, see :func:`read_structures`.
     """
     spec = spec or {}
+    if "structures" in spec:
+        return read_structures(path, spec)
     if "member" not in spec:
         return pd.read_csv(path, encoding="utf-8-sig")
     with zipfile.ZipFile(path) as archive:

@@ -22,10 +22,15 @@ sources:
     url: https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/Lipophilicity.csv
     filename: Lipophilicity.csv
     sha256: aed41590cb30609d51d8e08ad3ff06495a76e80e211358801f596b10da69bacd
+  # QM7 as corrected by DeepChem in January 2026 (pull request 4489): the
+  # structure file of the 7,165 molecules and their atomization energies, row
+  # for row. The file used before (datasets/qm7.csv, SHA-256 bd5ecd08...) was
+  # made from a structure file with four extra records, which gave the energy
+  # of another molecule to every molecule after record 5,716.
   qm7:
-    url: https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/qm7.csv
-    filename: qm7.csv
-    sha256: bd5ecd087ab346856f02d8e4fa7a2f5d57bb1f5991730f9e2833f054cf3b7ce5
+    url: https://deepchemdata.s3.us-west-1.amazonaws.com/datasets/gdb7_v2.tar.gz
+    filename: gdb7_v2.tar.gz
+    sha256: 5e9a823406cadce621d70c59cce47e48380c38a75951730b7410810e07d6740f
   qm9:
     url: https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/qm9.csv
     filename: qm9.csv
@@ -102,8 +107,13 @@ datasets:
     source: lipo
     smiles: smiles
     targets: {lipo: exp}
+  # `structures`: the source is a tar archive with a structure file (`sdf`)
+  # and a file with one row of labels per record (`labels`). The SMILES are
+  # written from the bonds of the records; a record that RDKit cannot read, or
+  # that has an atom with unpaired electrons, is counted as unusable.
   qm7:
     source: qm7
+    structures: {sdf: ./gdb7_v2.sdf, labels: ./gdb7_v2.sdf.csv}
     smiles: smiles
     targets: {u0_atom: u0_atom}
   qm9:

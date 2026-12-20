@@ -1,2 +1,2 @@
 dataset,rows_raw,rows_after_filters,rows_with_target,rows_unusable_smiles,molecules_repeated,rows_merged_away,data_points,molecules,molecules_multi_fragment,sha256
-qm7,6834,6834,6834,4,0,0,6830,6830,0,b4152d6e780cbbcbbcb5495ecbcb115c4268f49dd625ef3476fd53427c0ba910
+qm7,7165,7165,7165,908,0,0,6257,6257,0,04b11fbec6d9e9f442fad4364aaadbe0c344d7ff2ffc95f99ad83dacb502b14a
