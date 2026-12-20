@@ -104,7 +104,7 @@ wildcard_constraints:
 
 STAGES = {
     "metrics": ["data/reports/{scheme}/metrics_sigma_summary.csv", "data/reports/{scheme}/metrics_interval_summary.csv"],
-    "figures": expand("figures/{{scheme}}/{figure}.pdf", figure=figure_code.FIGURES),
+    "figures": expand("figures/{{scheme}}/{figure}.{format}", figure=figure_code.FIGURES, format=["pdf", "svg"]),
 }
 
 
@@ -276,6 +276,7 @@ rule figure:
     output:
         "figures/{scheme}/{figure}.pdf",
         "figures/{scheme}/{figure}.png",
+        "figures/{scheme}/{figure}.svg",
         "figures/{scheme}/{figure}.csv",
     params:
         format=figure_code.FORMAT,

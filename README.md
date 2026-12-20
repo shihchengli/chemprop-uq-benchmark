@@ -401,7 +401,7 @@ uv run uqbench figures rmse_higher-N      # one figure, by the file name the man
 ```
 
 draws the figures of the manuscript and its Supporting Information that this
-benchmark can produce, into `figures/<scheme>/`: each as PDF and PNG, with a CSV file
+benchmark can produce, into `figures/<scheme>/`: each as PDF, PNG and SVG, with a CSV file
 of the numbers it shows. The drawing code follows the notebook of the
 original study, so the figures look the same: style, sizes, labels, order of
 the methods and colors (Dropout, Ensemble, MVE, Evidential, CQR, QR, in the
@@ -410,10 +410,10 @@ installed, Liberation Sans is used, which has the same letter widths.
 
 | Files | Figure |
 |---|---|
-| `rmse_<group>`, `cal_<group>` | confidence curves and calibration curves of the methods; groups `lower-N`, `higher-N`, `tdc`, `adme`, `qm9_co_training` |
+| `rmse_<group>`, `cal_<group>` | confidence curves and calibration curves of the methods; groups `lower-N`, `higher-N`, `tdc`, `adme`, `qm9_co_training`. In the groups `higher-N` and `tdc`, the confidence curves show only methods without calibration (QR and not CQR), and the calibration curves compare the methods before and after calibration: the uncalibrated methods are dashed (QR at the levels its models were trained at, as in the coverage figures), and conformalized MVE (CMVE) and CQR are solid lines in the colors of MVE and QR, at the same levels, from `results/<scheme>/metrics_interval.csv` |
 | `rmse_<group>_conformal`, `cal_<group>_conformal` | the same for CQR at the manuscript's levels (68.27%, 90%, 95%; `figure_alphas` in `config/analysis.yaml`), each where the dataset has it |
 | `coverage_<group>` | observed against nominal coverage of the uncalibrated methods, from (0, 0) to (1, 1): continuous for the variance methods (central normal intervals, from the predictions), and at the trained levels for QR, without a normal approximation (from `results/<scheme>/metrics_interval.csv`) |
-| `rmse_1`, `spmn_1`, `auce_1`, `ence_1`, `nll_1` and `..._2` | bar charts per dataset and method, from `results/<scheme>/metrics_sigma.csv` |
+| `rmse_1`, `spmn_1`, `auce_1`, `ence_1`, `nll_1` and `..._2` | bar charts per dataset and method, from `results/<scheme>/metrics_sigma.csv`. `rmse_1` shows only methods without calibration: QR and not CQR, which have the same RMSE; `rmse-15-datasets` is the same for every dataset of the two groups, in two panels and in the order of the dataset table of the manuscript. `spmn_1`, `auce_1`, `ence_1` and `nll_1` compare the methods before and after calibration: the uncalibrated methods are hatched bars, and conformalized MVE (CMVE) and CQR are plain bars in the colors of MVE and QR |
 | `fig_s1_cqr_uncertainty_distribution_alpha_0.3` | distributions of the CQR uncertainty |
 
 Everything is measured on the test halves of the `exchangeable` protocol of

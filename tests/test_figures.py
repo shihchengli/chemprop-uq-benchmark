@@ -1,5 +1,7 @@
 """Figures of the manuscript (uqbench.figures)."""
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -117,6 +119,240 @@ def test_coverage_is_averaged_over_draws_per_level(tmp_path):
     ppbr = values[(values["panel"] == "PPBR") & (values["method"] == "QR")]
     assert sorted(ppbr["nominal"].unique()) == pytest.approx([0.5, 0.9])
     assert figures.metric_table("coverage_tdc") == "interval" and figures.metric_table("auce_1") == "sigma"
-    assert figures.metric_table("cal_tdc") is None
-    assert figures.reads_predictions("coverage_tdc") and figures.reads_predictions("cal_tdc")
+    assert figures.metric_table("cal_lower-N") is None
+    # QR at the levels its models were trained at, between the extremes (0, 0) and (1, 1).
+    nominal, per_repeat = figures.trained_level_curve(values, "PPBR", "QR")
+    assert nominal.tolist() == pytest.approx([0, 0.5, 0.9, 1])
+    assert per_repeat.tolist() == [pytest.approx([0, 0.5, 0.5, 1])] * 2
+    assert figures.reads_predictions("coverage_tdc") and figures.reads_predictions("cal_lower-N")
     assert not figures.reads_predictions("auce_1")
+
+
+def test_the_curves_of_the_larger_datasets_show_only_uncalibrated_methods():
+    uncalibrated = ("Dropout", "Ensemble", "MVE", "Evidential", "QR")
+    assert figures.curve_labels(FIGURES["rmse_higher-N"]) == uncalibrated
+    assert figures.curve_labels(FIGURES["cal_higher-N"]) == uncalibrated
+    assert figures.curve_labels(FIGURES["rmse_lower-N"]) == ("Dropout", "Ensemble", "MVE", "Evidential", "CQR")
+    assert figures.curve_labels(FIGURES["cal_lower-N"]) == BENCHMARK
+
+
+def test_the_calibration_curves_of_the_larger_datasets_draw_qr_at_its_trained_levels():
+    """QR has a model per level, so its curve is made of those levels and not of one model and a normal law."""
+    assert FIGURES["cal_higher-N"].qr_levels and not FIGURES["cal_lower-N"].qr_levels
+    assert figures.metric_table("cal_higher-N") == "interval" and figures.reads_predictions("cal_higher-N")
+
+
+def test_every_figure_says_which_metric_table_it_reads():
+    for name in FIGURES:
+        assert figures.metric_table(name) in (None, "sigma", "interval"), name
+    assert figures.metric_table(figures.DISTRIBUTION) is None
+
+
+def test_calibrated_methods_are_solid_in_the_color_of_their_dashed_uncalibrated_counterparts(tmp_path):
+    figure = FIGURES["cal_higher-N"]
+    assert figure.conformal == ("CMVE", "CQR")
+    styles = figures.curve_styles(figure)
+    assert list(styles) == ["Dropout", "Ensemble", "MVE", "Evidential", "QR", "CMVE", "CQR"]
+    assert {styles[label]["linestyle"] for label in ("Dropout", "Ensemble", "MVE", "Evidential", "QR")} == {"--"}
+    assert styles["CMVE"] == {"color": COLORS["MVE"], "linestyle": "-"}
+    assert styles["CQR"] == {"color": COLORS["QR"], "linestyle": "-"}
+    usual = figures.curve_styles(FIGURES["cal_lower-N"])  # the other figures are as they were
+    assert usual == {label: {"color": COLORS[label], "linestyle": "-"} for label in BENCHMARK}
+
+    # The calibrated methods are read from the interval table, at the levels of the quantile models.
+    rows = []
+    for _, dataset, _ in figures.GROUPS["higher-N"]:
+        for method, kind, coverage in (("quantile", "raw", 0.7), ("quantile", "conformal", 0.9), ("mve", "conformal", 0.91)):
+            for repeat in range(2):
+                rows.append({"dataset": dataset, "target": "y", "repeat": repeat, "protocol": "exchangeable", "draw": 0, "method": method, "calibration": kind, "alpha": 0.1, "coverage": coverage})
+    (tmp_path / figures.results_dir("cluster")).mkdir(parents=True)
+    pd.DataFrame(rows).to_csv(tmp_path / figures.results_dir("cluster") / "metrics_interval.csv", index=False)
+    values = figures.coverage_values(tmp_path, "higher-N", "cluster", figures.level_methods(figure))
+    assert set(values["method"]) == {"QR", "CMVE", "CQR"}
+    nominal, per_repeat = figures.trained_level_curve(values, "Enamine", "CMVE")
+    assert nominal.tolist() == pytest.approx([0, 0.9, 1]) and per_repeat.tolist() == [pytest.approx([0, 0.91, 1])] * 2
+
+
+@pytest.mark.parametrize("group", ["higher-N", "tdc"])
+def test_the_groups_drawn_before_and_after_calibration(group):
+    uncalibrated = ("Dropout", "Ensemble", "MVE", "Evidential", "QR")
+    assert figures.curve_labels(FIGURES[f"rmse_{group}"]) == uncalibrated
+    calibration = FIGURES[f"cal_{group}"]
+    assert figures.curve_labels(calibration) == uncalibrated
+    assert calibration.qr_levels and calibration.conformal == ("CMVE", "CQR")
+    assert figures.metric_table(f"cal_{group}") == "interval" and figures.metric_table(f"rmse_{group}") is None
+
+
+def test_a_legend_that_does_not_fit_in_a_panel_goes_in_one_row_under_the_panels():
+    assert FIGURES["cal_tdc"].legend_row and not FIGURES["cal_higher-N"].legend_row
+    plt = figures.use_original_style()
+    fig, axes = plt.subplots(1, 3, figsize=(18, 6), squeeze=False)
+    for label in ("Dropout", "QR", "CQR"):
+        axes[0][0].plot([0, 1], [0, 1], label=label)
+    axes[0][0].plot([0, 1], [0, 1], "k--")  # the diagonal has no entry
+    figures.legend_under(fig, axes[0][0])
+    (legend,) = fig.legends
+    assert [text.get_text() for text in legend.get_texts()] == ["Dropout", "QR", "CQR"]
+    assert legend._ncols == 3 and axes[0][0].get_legend() is None
+    assert all(ax.get_position().y0 > 0.15 for ax in axes[0])  # room for the row under the axis labels
+    plt.close(fig)
+
+
+def test_the_summary_of_the_rmse_shows_only_uncalibrated_methods(tmp_path):
+    uncalibrated = ("Dropout", "Ensemble", "MVE", "Evidential", "QR")
+    assert FIGURES["rmse_1"].methods == uncalibrated
+    assert FIGURES["rmse_2"].methods is None and FIGURES["rmse_1"].conformal == ()
+    rows = []
+    for _, dataset, _ in figures.BAR_GROUPS["1"]:
+        for method, kind, rmse in [("dropout", "raw", 1.0), ("ensemble", "raw", 1.0), ("mve", "raw", 1.0), ("evidential", "raw", 1.0), ("quantile", "conformal", 6.0), ("quantile", "raw", 11.0)]:
+            for repeat in range(2):
+                rows.append({"dataset": dataset, "target": "y", "repeat": repeat, "protocol": "exchangeable", "draw": 0, "method": method, "calibration": kind, "rmse": rmse})
+    (tmp_path / figures.results_dir("cluster")).mkdir(parents=True)
+    pd.DataFrame(rows).to_csv(tmp_path / figures.results_dir("cluster") / "metrics_sigma.csv", index=False)
+    values = figures.bar_values(tmp_path, "rmse", "1", "cluster", uncalibrated)
+    assert set(values["method"]) == set(uncalibrated)
+    lipo = values[values["label"] == "Lipo"]
+    assert lipo["values"].mean() == pytest.approx(1.0)  # normalized over the methods shown
+    assert lipo.loc[lipo["method"] == "QR", "values"].iloc[0] == pytest.approx(11 / 3)  # the uncalibrated model
+
+
+def test_the_legend_of_the_rmse_summary_is_one_row_above_the_bars(tmp_path, monkeypatch):
+    rows = []
+    for _, dataset, _ in figures.BAR_GROUPS["1"]:
+        for method, kind, rmse in [("dropout", "raw", 1.0), ("ensemble", "raw", 1.2), ("mve", "raw", 0.9), ("evidential", "raw", 1.4), ("quantile", "raw", 1.0)]:
+            for repeat in range(3):
+                rows.append({"dataset": dataset, "target": "y", "repeat": repeat, "protocol": "exchangeable", "draw": 0, "method": method, "calibration": kind, "rmse": rmse + 0.2 * repeat})
+    (tmp_path / figures.results_dir("cluster")).mkdir(parents=True)
+    pd.DataFrame(rows).to_csv(tmp_path / figures.results_dir("cluster") / "metrics_sigma.csv", index=False)
+    drawn = []
+    monkeypatch.setattr(figures, "save", lambda fig, *rest: drawn.append(fig) or [])
+    figures.bars_figure(tmp_path, "rmse_1", "cluster")
+    (ax,) = drawn[0].axes
+    legend = ax.get_legend()
+    assert [text.get_text() for text in legend.get_texts()] == ["Dropout", "Ensemble", "MVE", "Evidential", "QR"]
+    assert legend._ncols == 5
+    drawn[0].canvas.draw()
+    box = legend.get_window_extent().transformed(ax.transData.inverted())
+    tops = [bar.get_height() for bar in ax.patches] + [line.get_ydata().max() for line in ax.lines]
+    assert box.y0 > max(tops)  # the legend is clear of the bars and of their error bars
+    assert ax.get_ylim()[1] < 1.25 * max(tops)  # and the bars fill most of the height
+
+
+SEVEN = ("Dropout", "Ensemble", "MVE", "Evidential", "QR", "CMVE", "CQR")
+
+
+def sigma_table(tmp_path, column, group="1"):
+    """A metric table with every method before and after calibration, for the datasets of a summary."""
+    kinds = [("dropout", "raw", 1.0), ("ensemble", "raw", 1.2), ("mve", "raw", 0.9), ("evidential", "raw", 1.4)]
+    kinds += [("quantile", "raw", 1.0), ("mve", "conformal", 0.3), ("quantile", "conformal", 0.2), ("mve", "scaled", 7.0)]
+    rows = []
+    for _, dataset, _ in figures.BAR_GROUPS[group]:
+        for method, kind, value in kinds:
+            for repeat in range(3):
+                rows.append({"dataset": dataset, "target": "y", "repeat": repeat, "protocol": "exchangeable", "draw": 0, "method": method, "calibration": kind, column: value + 0.1 * repeat})
+    (tmp_path / figures.results_dir("cluster")).mkdir(parents=True)
+    pd.DataFrame(rows).to_csv(tmp_path / figures.results_dir("cluster") / "metrics_sigma.csv", index=False)
+
+
+@pytest.mark.parametrize("measure", ["spmn", "auce", "ence", "nll"])
+def test_the_summaries_of_the_uncertainty_show_the_methods_before_and_after_calibration(tmp_path, monkeypatch, measure):
+    figure = FIGURES[f"{measure}_1"]
+    assert figures.bar_methods(figure) == SEVEN
+    assert FIGURES[f"{measure}_2"].conformal == () and figures.bar_methods(FIGURES["rmse_1"]) == SEVEN[:5]
+    styles = figures.bar_styles(figure)
+    assert list(styles) == list(SEVEN)
+    assert all(styles[label]["hatch"] for label in SEVEN[:5])  # hatched, as the dashed lines of the curves
+    assert styles["CMVE"] == {"color": COLORS["MVE"], "hatch": None} and styles["CQR"] == {"color": COLORS["QR"], "hatch": None}
+
+    sigma_table(tmp_path, figures.BAR_MEASURES[measure][0])
+    values = figures.bar_values(tmp_path, measure, "1", "cluster", figures.bar_methods(figure))
+    means = values.groupby("method")["values"].mean()
+    assert means["CMVE"] == pytest.approx(0.4) and means["CQR"] == pytest.approx(0.3) and means["MVE"] == pytest.approx(1.0)
+
+    drawn = []
+    monkeypatch.setattr(figures, "save", lambda fig, *rest: drawn.append(fig) or [])
+    figures.bars_figure(tmp_path, f"{measure}_1", "cluster")
+    (ax,) = drawn[0].axes
+    legend = ax.get_legend()
+    assert [text.get_text() for text in legend.get_texts()] == list(SEVEN) and legend._ncols == 7
+    bars = dict(zip(SEVEN, ax.containers, strict=True))
+    assert all(bar.get_hatch() for label in SEVEN[:5] for bar in bars[label])
+    assert not any(bar.get_hatch() for label in SEVEN[5:] for bar in bars[label])
+    assert bars["CMVE"][0].get_facecolor() == bars["MVE"][0].get_facecolor()
+    assert bars["CQR"][0].get_facecolor() == bars["QR"][0].get_facecolor()
+    assert [(patch.get_hatch() or "") != "" for patch in legend.get_patches()] == [True] * 5 + [False] * 2
+    drawn[0].canvas.draw()
+    box = legend.get_window_extent().transformed(ax.transData.inverted())
+    tops = [bar.get_height() for bar in ax.patches] + [line.get_ydata().max() for line in ax.lines]
+    assert box.y0 > max(tops)
+
+
+def test_the_other_bar_charts_are_as_they_were():
+    assert figures.bar_methods(FIGURES["auce_2"]) == BENCHMARK
+    assert figures.bar_methods(FIGURES["spmn_2"]) == ("Dropout", "Ensemble", "MVE", "Evidential", "CQR")
+    assert figures.bar_styles(FIGURES["auce_2"]) == {label: {"color": COLORS[label], "hatch": None} for label in BENCHMARK}
+
+
+def test_the_rmse_of_every_dataset_in_two_panels(tmp_path, monkeypatch):
+    import yaml
+
+    figure = FIGURES["rmse-15-datasets"]
+    every = [*figures.BAR_GROUPS["1"], *figures.BAR_GROUPS["2"]]
+    assert sorted(figures.BAR_GROUPS["all"]) == sorted(every) and len(figures.figure_datasets("rmse-15-datasets")) == 15
+    # in the order of the dataset table of the manuscript, which has the model of all targets of QM9
+    # (the charts show the model of one) and the dataset of the noise study (not in the charts)
+    rows = yaml.safe_load((Path(__file__).parents[1] / "config" / "table.yaml").read_text())["rows"]
+    table = ["qm9_dipole" if row["dataset"] == "qm9" else row["dataset"] for row in rows if row["dataset"] != "enthalpy_noise"]
+    assert figures.figure_datasets("rmse-15-datasets") == table
+    assert figures.bar_methods(figure) == SEVEN[:5] and figures.metric_table("rmse-15-datasets") == "sigma"
+
+    sigma_table(tmp_path, "rmse", "all")
+    saved = []
+    monkeypatch.setattr(figures, "save", lambda fig, root, name, numbers, scheme: saved.append((fig, numbers)) or [])
+    figures.bars_figure(tmp_path, "rmse-15-datasets", "cluster")
+    fig, numbers = saved[0]
+    titles = [title for title, _, _ in figures.BAR_GROUPS["all"]]
+    assert list(dict.fromkeys(numbers["label"])) == titles
+    assert numbers.groupby("label")["values"].mean().tolist() == pytest.approx([1.0] * 15)  # normalized per dataset
+    # Fifteen datasets in one row are too crowded on a page: two panels, in a figure
+    # that is narrower than the charts of one panel, so that its text is larger in print.
+    top, bottom = fig.axes
+    assert [tick.get_text() for tick in top.get_xticklabels()] == titles[:8]
+    assert [tick.get_text() for tick in bottom.get_xticklabels()] == titles[8:]
+    assert top.get_ylim() == bottom.get_ylim()
+    assert fig.get_figwidth() <= 10
+    (legend,) = fig.legends  # one legend for both panels, in a row above them
+    assert [text.get_text() for text in legend.get_texts()] == list(SEVEN[:5]) and legend._ncols == 5
+    assert top.get_legend() is None and bottom.get_legend() is None
+    fig.canvas.draw()
+    assert legend.get_window_extent().y0 > top.get_window_extent().y1  # above the upper panel, not over its bars
+    for panel in (top, bottom):
+        boxes = [tick.get_window_extent() for tick in panel.get_xticklabels()]
+        gaps = [right.x0 - left.x1 for left, right in zip(boxes, boxes[1:])]
+        assert min(gaps) > 0.5 * min(box.height for box in boxes)  # the names stand well apart
+
+
+def test_the_names_of_the_datasets_in_the_figures():
+    names = {dataset: title for group in (*figures.GROUPS.values(), *figures.BAR_GROUPS.values()) for title, dataset, _ in group}
+    assert names["freesolv"] == "FreeSolv" and names["mdr1_mdck_er"] == "ER"
+    titles = {title for group in (*figures.GROUPS.values(), *figures.BAR_GROUPS.values()) for title, _, _ in group}
+    assert not titles & {"Freesolv", "MDR1-MDCK ER"}
+
+
+def test_a_figure_is_written_as_pdf_png_and_svg_with_its_numbers(tmp_path):
+    def draw():
+        plt = figures.use_original_style()
+        fig, ax = plt.subplots()
+        ax.plot([0, 1], [0, 1], label="QR")
+        ax.fill_between([0, 1], [0, 0.5], [0.5, 1], alpha=0.3)
+        ax.set_xlabel("Expected CDF")
+        ax.legend()
+        return figures.save(fig, tmp_path, "example", pd.DataFrame({"x": [0, 1]}), "cluster")
+
+    files = draw()
+    assert [path.name for path in files] == ["example.pdf", "example.png", "example.svg", "example.csv"]
+    assert all(path.parent == tmp_path / "figures" / "cluster" and path.stat().st_size > 0 for path in files)
+    first = files[2].read_text()
+    assert "Expected CDF" in first  # the text stays text, to be edited in a drawing program
+    draw()
+    assert files[2].read_text() == first  # nothing of the moment of writing in the file

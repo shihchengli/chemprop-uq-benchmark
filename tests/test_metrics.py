@@ -205,3 +205,19 @@ def test_a_repeat_is_evaluated_from_its_prediction_files_alone(tmp_path, capsys,
     (tmp_path / store.model_file("cluster", "example", 0, "mve")).write_text("mve_mean,mve_var\n")
     assert not metrics.metrics_job(tmp_path, "example", 0)  # an altered file
     assert "differs from the manifest" in capsys.readouterr().out
+
+
+def test_calibration_of_a_variance_method_keeps_its_ranking_where_intervals_collapse():
+    """An underconfident model gets a negative shift, and its narrowest intervals lose all their width.
+
+    Those molecules have no standard deviation, but they are still the ones the
+    method is most confident about: the rank correlation is that of the raw method.
+    """
+    table = predictions()
+    table["mve_var"] = 81 * table["mve_var"]  # three times too wide where it was three times too narrow
+    _, calibration, test = next(draws(table, "exchangeable", 1, "example/repeat_0"))
+    sigma_rows, _ = evaluate_draw(table, calibration, test, [0.3173, 0.1], 0.3173, 50)
+    rows = {row["calibration"]: row for row in sigma_rows if row["method"] == "mve"}
+    assert rows["conformal"]["n_unusable_sigma"] > 0 and rows["raw"]["n_unusable_sigma"] == 0
+    assert rows["conformal"]["spearman"] == pytest.approx(rows["raw"]["spearman"])
+    assert rows["raw"]["spearman"] > 0.2

@@ -34,7 +34,9 @@ Uncertainty methods and their calibration:
       ``max(lower - y, y - upper)`` on the calibration set (inward if it is
       negative). The standard deviation is half the width of the interval at
       ``sigma_alpha``, divided by its normal quantile; where that width is not
-      positive, the molecule has no usable standard deviation.
+      positive, the molecule has no usable standard deviation. The rank
+      correlation ranks the molecules by the width itself, positive or not
+      (as for the quantile method), so it is that of the raw method.
 ``quantile``
     * ``raw``: the interval between the two quantiles given by the model
       trained at that alpha.
@@ -161,10 +163,12 @@ def draws(table: pd.DataFrame, protocol: str, redraws: int, name: str):
         yield draw, calibration, ~calibration
 
 
-def sigma_metrics(y: np.ndarray, mean: np.ndarray, sigma: np.ndarray, ence_bins: int) -> dict:
-    """Return the measures that take one standard deviation per molecule."""
-    from scipy.stats import spearmanr
+def sigma_metrics(y: np.ndarray, mean: np.ndarray, sigma: np.ndarray, ence_bins: int, ranking: np.ndarray | None = None) -> dict:
+    """Return the measures that take one standard deviation per molecule.
 
+    ``ranking``: what the rank correlation ranks the molecules by, if not the
+    standard deviation (for a method that leaves some molecules without one).
+    """
     error = np.abs(mean - y)
     variance = sigma**2
     usable = np.isfinite(sigma) & (sigma > 0)
@@ -186,7 +190,7 @@ def sigma_metrics(y: np.ndarray, mean: np.ndarray, sigma: np.ndarray, ence_bins:
         "n_unusable_sigma": int((~usable).sum()),
         "rmse": float(np.sqrt((error**2).mean())),
         "mae": float(error.mean()),
-        "spearman": float(spearmanr(error, sigma).correlation) if np.ptp(sigma[usable]) > 0 else math.nan,
+        "spearman": rank_correlation(error, sigma, usable) if ranking is None else rank_correlation(error, ranking, np.isfinite(ranking)),
         "nll": float(nll[np.isfinite(nll)].mean()) if np.isfinite(nll).any() else math.nan,
         "miscalibration_area": miscalibration_area,
         "ence": float(relative[np.isfinite(relative)].mean()) if np.isfinite(relative).any() else math.nan,
@@ -194,6 +198,13 @@ def sigma_metrics(y: np.ndarray, mean: np.ndarray, sigma: np.ndarray, ence_bins:
         "cv": float(finite.std(ddof=1) / finite.mean()) if len(finite) > 1 and finite.mean() > 0 else math.nan,
         "confidence_curve_area": confidence_curve_area(error, sigma),
     }
+
+
+def rank_correlation(error: np.ndarray, uncertainty: np.ndarray, varied: np.ndarray) -> float:
+    """Return Spearman's correlation of error and uncertainty, if the uncertainty differs among the ``varied`` molecules."""
+    from scipy.stats import spearmanr
+
+    return float(spearmanr(error, uncertainty).correlation) if np.ptp(uncertainty[varied]) > 0 else math.nan
 
 
 def confidence_curve_area(error: np.ndarray, sigma: np.ndarray) -> float:
@@ -240,9 +251,10 @@ def evaluate_draw(
     y = table["y"].to_numpy()
     sigma_rows, interval_rows = [], []
 
-    def record(method: str, kind: str, mean, sigma, intervals: dict) -> None:
+    def record(method: str, kind: str, mean, sigma, intervals: dict, ranking=None) -> None:
         label = {"method": method, "calibration": kind, "n_calibration": int(calibration.sum())}
-        sigma_rows.append(label | sigma_metrics(y[test], mean[test], sigma[test], ence_bins))
+        ranked = None if ranking is None else ranking[test]
+        sigma_rows.append(label | sigma_metrics(y[test], mean[test], sigma[test], ence_bins, ranked))
         for alpha, (lower, upper) in intervals.items():
             interval_rows.append(label | {"alpha": alpha} | interval_metrics(y[test], lower[test], upper[test], alpha))
 
@@ -266,7 +278,7 @@ def evaluate_draw(
         half = (conformal[sigma_alpha][1] - conformal[sigma_alpha][0]) / 2
         with np.errstate(invalid="ignore"):
             calibrated = np.where(half > 0, half / normal_quantile(1 - sigma_alpha), np.nan)
-        record(method, "conformal", mean, calibrated, {a: conformal[a] for a in alphas})
+        record(method, "conformal", mean, calibrated, {a: conformal[a] for a in alphas}, ranking=half)
 
     raw = {a: (table[f"quantile_{a}_lower"].to_numpy(), table[f"quantile_{a}_upper"].to_numpy()) for a in alphas}
     conformal = {alpha: conformalize(y, lower, upper, calibration, alpha) for alpha, (lower, upper) in raw.items()}
