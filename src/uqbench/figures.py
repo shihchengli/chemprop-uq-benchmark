@@ -69,6 +69,30 @@ Kinds of figure
         after calibration: the uncalibrated methods are hatched bars, and the
         conformally calibrated MVE (``CMVE``) and ``CQR`` are plain bars in the
         colors of MVE and QR.
+    ``rmse-spmn``, ``calibration``
+        Forest plots, from ``results/<scheme>/metrics_sigma.csv``: a row per
+        dataset, from the largest to the smallest, with the mean of each
+        method over the repeats as a marker and its 95% confidence interval
+        as a line, and a last row ``Mean``. That row is drawn as the others,
+        from one number per repeat: the mean of the measure over the datasets
+        (each dataset counts the same, whatever its size), so its interval
+        shows the variation between repeats and not between datasets.
+        ``rmse-spmn`` shows the uncalibrated methods: the normalized RMSE
+        (divided by its mean over these methods and the repeats of the
+        dataset; a column gives that mean, which the value 1.0 stands for,
+        with its unit) and the rank correlation between uncertainty and
+        absolute error. ``calibration`` shows the miscalibration area, the
+        ENCE and the negative log likelihood, before and after calibration:
+        filled circles for the uncalibrated methods, open circles in the
+        colors of MVE and QR for ``CMVE`` and ``CQR``. Its last two axes are
+        inverse hyperbolic sine axes (nearly linear near zero, logarithmic far
+        from it), and the axis of the likelihood starts at -3, which cuts the
+        intervals that reach below it. A value that is not a finite number
+        stops the drawing. These figures have their own style (sized for a
+        two-column page, colors that are told apart with any color vision),
+        and not that of the original notebooks. In the manuscript, the files
+        of the cluster scheme are ``rmse-spmn-cluster-split`` and
+        ``calibration-cluster-split``.
     ``fig_s1_cqr_uncertainty_distribution_alpha_0.3``
         Distribution of the CQR standard deviation of the test molecules (first
         draw of each repeat), divided by its median in that repeat and pooled.
@@ -146,6 +170,28 @@ BAR_MEASURES = {
     "ence": ("ence", "Expected normalized calibration error", True),
     "nll": ("nll", "Negative log likelihood", True),
 }
+# The datasets of the forest plots, from the largest to the smallest (a test compares the order with the
+# numbers of data points in data/reports/cleanup_summary.csv).
+SIZE_ORDER = ("qm9_dipole", "enamine", "ld50", "qm7", "lipo", "hlm", "rlm", "ppbr", "mdr1_mdck_er", "solubility", "clearance", "delaney", "freesolv", "hppb", "rppb")  # fmt: skip
+# The unit of the RMSE of each dataset. The error of a target that is a base-10 logarithm is in log units,
+# whatever the unit of the quantity inside the logarithm.
+LOG_UNITS = "log units"
+RMSE_UNITS = {"qm9_dipole": "D", "enamine": "kcal/mol", "freesolv": "kcal/mol", "qm7": "kcal/mol/atom", "ppbr": "% bound"}
+RMSE_UNITS |= {dataset: LOG_UNITS for dataset in SIZE_ORDER if dataset not in RMSE_UNITS}
+# The methods of the forest plot of the calibration measures: each calibrated method under its counterpart.
+FOREST_LANES = ("Dropout", "Ensemble", "MVE", "CMVE", "Evidential", "QR", "CQR")
+# Colors of the forest plots (Okabe and Ito), told apart with any color vision.
+FOREST_COLORS = {"Dropout": "#0072B2", "Ensemble": "#D55E00", "MVE": "#009E73", "Evidential": "#56B4E9", "QR": "#E69F00"}
+# measure -> (heading of its panel, value marked by a vertical line)
+FOREST_PANELS = {
+    "rmse": ("Normalized RMSE", 1.0),
+    "spmn": ("Uncertainty\u2013error rank correlation", 0.0),
+    "auce": ("Miscalibration area", 0.0),
+    "ence": ("ENCE", 0.0),
+    "nll": ("Negative log likelihood", 0.0),
+}
+# measure -> (width of the nearly linear part of an inverse hyperbolic sine axis, ends of the axis, ticks)
+ASINH_AXES = {"ence": (0.5, (0.0, 70.0), (0, 0.5, 1, 2, 5, 10, 30)), "nll": (2.0, (-3.0, 3000.0), (0, 2, 5, 10, 30, 100, 1000))}
 DISTRIBUTION = "fig_s1_cqr_uncertainty_distribution_alpha_0.3"
 DISTRIBUTION_COLORS = ("#4f78a1", "#d8a158", "#60997a", "#b07187")
 
@@ -187,7 +233,18 @@ class Bars:
     rows: int = 1  # panels, one above the other, that the datasets are divided among; with several, one legend above them
 
 
-FIGURES: dict[str, Curves | Coverage | Bars | str] = {
+@dataclass(frozen=True)
+class Forest:
+    """A forest plot: a row per dataset and a panel per measure, with the mean and the interval of every method."""
+
+    measures: tuple[str, ...]
+    methods: tuple[str, ...]
+    size: tuple[float, float]  # inches; 7.0 wide: a two-column page
+    widths: tuple[float, ...]  # of the text column and of the panels, relative to each other
+    rmse_scale: bool = False  # a column with the RMSE that 1.0 of the normalized RMSE stands for
+
+
+FIGURES: dict[str, Curves | Coverage | Bars | Forest | str] = {
     "rmse_lower-N": Curves("rmse", "lower-N", columns=2),
     "cal_lower-N": Curves("cal", "lower-N", columns=2),
     "rmse_lower-N_conformal": Curves("rmse", "lower-N", levels=True, columns=2),
@@ -214,6 +271,8 @@ FIGURES: dict[str, Curves | Coverage | Bars | str] = {
         for measure in ("spmn", "auce", "ence", "nll")
     },
     **{f"{measure}_2": Bars(measure, "2", 0.4) for measure in BAR_MEASURES},
+    "rmse-spmn": Forest(("rmse", "spmn"), UNCALIBRATED, (7.0, 4.55), (1.85, 2.55, 2.55), rmse_scale=True),
+    "calibration": Forest(("auce", "ence", "nll"), FOREST_LANES, (7.0, 6.9), (0.85, 2, 2, 2)),
     DISTRIBUTION: "distribution",
     "coverage_lower-N": Coverage("lower-N", columns=2),
     "coverage_higher-N": Coverage("higher-N"),
@@ -230,6 +289,8 @@ def figure_datasets(name: str) -> list[str]:
         panels = GROUPS[figure.group]
     elif isinstance(figure, Bars):
         panels = BAR_GROUPS[figure.group]
+    elif isinstance(figure, Forest):
+        panels = forest_panels()
     else:
         panels = GROUPS["lower-N"]
     return list(dict.fromkeys(dataset for _, dataset, _ in panels))
@@ -237,13 +298,13 @@ def figure_datasets(name: str) -> list[str]:
 
 def reads_predictions(name: str) -> bool:
     """Whether a figure is drawn (also) from the prediction files of its datasets."""
-    return not isinstance(FIGURES[name], Bars)
+    return not isinstance(FIGURES[name], (Bars, Forest))
 
 
 def metric_table(name: str) -> str | None:
     """The metric table a figure is drawn from (``sigma`` or ``interval``), or None for the prediction files."""
     figure = FIGURES[name]
-    if isinstance(figure, Bars):
+    if isinstance(figure, (Bars, Forest)):
         return "sigma"
     return "interval" if isinstance(figure, Coverage) or (isinstance(figure, Curves) and figure.qr_levels) else None
 
@@ -514,10 +575,20 @@ def bar_styles(figure: Bars) -> dict[str, dict]:
     return styles | {label: {"color": COLORS[CONFORMAL[label][1]], "hatch": None} for label in figure.conformal}
 
 
-def bar_values(root: Path, measure: str, group: str, scheme: str, methods: tuple[str, ...] | None = None) -> pd.DataFrame:
+def bar_values(
+    root: Path,
+    measure: str,
+    group: str,
+    scheme: str,
+    methods: tuple[str, ...] | None = None,
+    normalize: bool = True,
+    strict: bool = False,
+) -> pd.DataFrame:
     """Return one value per dataset, method and repeat: the measure averaged over the draws of the repeat.
 
     ``methods``: the methods of the chart (default: the usual ones, see :func:`bar_methods`).
+    ``normalize``: divide the RMSE by its mean over the methods and repeats of the dataset.
+    ``strict``: stop at a value that is not a finite number (default: as below).
     """
     column, _, with_qr = BAR_MEASURES[measure]
     if methods is None:
@@ -540,10 +611,10 @@ def bar_values(root: Path, measure: str, group: str, scheme: str, methods: tuple
     # As in the original study: where the evidential model gives a value that
     # is not a finite number, its bar for that dataset is set to zero.
     broken = values[~np.isfinite(values["values"])]
-    if not set(broken["method"]) <= {"Evidential"}:
+    if not set(broken["method"]) <= (set() if strict else {"Evidential"}):
         raise ValueError(f"{measure}: values that are not finite numbers for {sorted(set(broken['method']))}")
     values.loc[values["label"].isin(broken["label"]) & (values["method"] == "Evidential"), "values"] = 0
-    if measure == "rmse":
+    if measure == "rmse" and normalize:
         values["values"] = values.groupby("label")["values"].transform(lambda group: group / group.mean())
     return values
 
@@ -609,6 +680,166 @@ def bars_figure(root: Path, name: str, scheme: str) -> list[Path]:
         ax.set_ylim(low, high + figure.headroom * (high - low))
     fig.tight_layout(rect=(0, 0, 1, 1 - 0.45 / size[1]) if figure.rows > 1 else None)
     return save(fig, root, name, values, scheme)
+
+
+# --- forest plots ------------------------------------------------------------------------------
+
+# The style of the forest plots: type and strokes at their printed size, open axes, the layout solved by Matplotlib.
+FOREST_STYLE = {
+    "figure.dpi": 150,
+    "figure.constrained_layout.use": True,
+    "figure.constrained_layout.h_pad": 0.04,
+    "figure.constrained_layout.w_pad": 0.04,
+    "figure.constrained_layout.hspace": 0.02,
+    "figure.constrained_layout.wspace": 0.02,
+    "font.family": "sans-serif",
+    "font.sans-serif": ["Arial", "Liberation Sans", "DejaVu Sans"],
+    "font.size": 8,
+    "mathtext.fontset": "dejavusans",
+    "axes.labelsize": 8,
+    "axes.titlesize": 8,
+    "xtick.labelsize": 7,
+    "ytick.labelsize": 7,
+    "legend.fontsize": 7,
+    "axes.linewidth": 0.8,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.axisbelow": True,
+    "axes.formatter.use_mathtext": True,
+    "axes.formatter.limits": (-3, 4),
+    "lines.linewidth": 1.2,
+    "lines.markersize": 4,
+    "lines.markeredgewidth": 0.6,
+    "patch.linewidth": 0.8,
+    "xtick.major.size": 3,
+    "xtick.major.width": 0.8,
+    "ytick.major.size": 3,
+    "ytick.major.width": 0.8,
+    "legend.frameon": False,
+    "legend.fancybox": False,
+    "legend.borderaxespad": 0.5,
+    "legend.handlelength": 1.6,
+    "legend.handletextpad": 0.5,
+    "legend.columnspacing": 1.0,
+    "legend.labelspacing": 0.35,
+    "pdf.fonttype": 42,
+    "svg.fonttype": "none",
+}
+
+
+def forest_panels() -> list[tuple]:
+    """The datasets of the forest plots (those of the bar charts), from the largest to the smallest."""
+    return sorted(BAR_GROUPS["all"], key=lambda panel: SIZE_ORDER.index(panel[1]))
+
+
+def forest_values(root: Path, measure: str, scheme: str, methods: tuple[str, ...], normalize: bool = True) -> tuple[list[str], np.ndarray]:
+    """Return the names of the datasets, in the order of the rows, and an array of the measure: dataset x repeat x method."""
+    values = bar_values(root, measure, "all", scheme, methods, normalize=normalize, strict=True)
+    cube = values.pivot(index=["label", "repeat"], columns="method", values="values")
+    names = [title for title, _, _ in forest_panels()]
+    return names, np.stack([cube.loc[name][list(methods)].to_numpy() for name in names])
+
+
+def forest_rows(names: list[str], cube: np.ndarray, methods: tuple[str, ...]) -> pd.DataFrame:
+    """Return the mean over the repeats and the half-width of its interval, per dataset and method.
+
+    ``cube``: dataset x repeat x method. The last row, ``Mean``, is obtained as
+    the others, from the mean over the datasets in each repeat.
+    """
+    rows = np.concatenate([cube, cube.mean(axis=0, keepdims=True)])
+    parts = []
+    for index, method in enumerate(methods):
+        mean, half_width = mean_and_interval(rows[:, :, index].T)
+        parts.append(pd.DataFrame({"dataset": [*names, "Mean"], "method": method, "mean": mean, "half_width": half_width}))
+    return pd.concat(parts, ignore_index=True)
+
+
+def three_figures(value: float) -> str:
+    return f"{value:.2f}" if value < 10 else f"{value:.1f}" if value < 100 else f"{value:.0f}"
+
+
+def forest_figure(root: Path, name: str, scheme: str) -> list[Path]:
+    """Draw a forest plot."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    figure = FIGURES[name]
+    panels = forest_panels()
+    names = [title for title, _, _ in panels]
+    level = 100 * (1 - load_analysis(root)["sigma_alpha"])  # of the quantile model the measures use
+    labels = {method: f"{method} ({level:.4g}%)" if method in ("QR", "CQR") else method for method in figure.methods}
+    summary = len(names) + 0.7  # the row of the mean, set apart from the others
+    heights = np.append(np.arange(len(names), dtype=float), summary)
+    spread = 0.32 if len(figure.methods) <= 5 else 0.37
+    offsets = dict(zip(figure.methods, np.linspace(-spread, spread, len(figure.methods))))
+    left, top = (0.02, 1.008) if figure.rmse_scale else (0.03, 1.006)
+    numbers = []
+    with plt.rc_context():  # the style ends with the figure
+        matplotlib.rcdefaults()
+        plt.rcParams.update(FOREST_STYLE)
+        fig = plt.figure(figsize=figure.size)
+        grid = fig.add_gridspec(1, 1 + len(figure.measures), width_ratios=figure.widths)
+        text = fig.add_subplot(grid[0])
+        axes = [fig.add_subplot(grid[1 + position], sharey=text) for position in range(len(figure.measures))]
+        text.set_axis_off()
+        text.set_xlim(0, 1)
+        for position, title in enumerate(names):
+            text.text(left, position, title, va="center", ha="left")
+        text.text(left, top, "Dataset", transform=text.transAxes, va="bottom", ha="left", fontweight="bold")
+        text.text(left, summary, "Mean", va="center", ha="left", fontstyle="italic")
+        if figure.rmse_scale:  # what 1.0 of the normalized RMSE is in each dataset, with its unit
+            _, plain = forest_values(root, "rmse", scheme, figure.methods, normalize=False)
+            scale = plain.mean(axis=(1, 2))
+            units = [RMSE_UNITS[dataset] for _, dataset, _ in panels]
+            for position, (value, unit) in enumerate(zip(scale, units)):
+                text.text(0.565, position, three_figures(value), va="center", ha="right")  # the numbers end at one place
+                text.text(0.585, position, unit, va="center", ha="left")
+            text.text(0.44, top, "RMSE at 1.0", transform=text.transAxes, va="bottom", ha="left", fontweight="bold")
+            numbers.append(pd.DataFrame({"measure": "rmse_at_1.0", "dataset": names, "method": "all", "mean": scale, "unit": units}))
+        for letter, ax, measure in zip("abcdef", axes, figure.measures):
+            heading, reference = FOREST_PANELS[measure]
+            cube = forest_values(root, measure, scheme, figure.methods)[1]
+            rows = forest_rows(names, cube, figure.methods)
+            numbers.append(rows.assign(measure=measure))
+            if measure in ASINH_AXES:  # nearly linear up to the width, logarithmic far beyond it, with no kink between
+                width, ends, ticks = ASINH_AXES[measure]
+                ax.set_xscale("asinh", linear_width=width)
+                ax.set_xlim(*ends)
+                ax.set_xticks(ticks, [f"{tick:g}" for tick in ticks])
+                ax.minorticks_off()
+            ax.axvline(reference, color="0.45", linewidth=0.8, zorder=1)
+            for method in figure.methods:
+                part = rows[rows["method"] == method]
+                color = FOREST_COLORS[CONFORMAL[method][1] if method in CONFORMAL else method]
+                face = "white" if method in CONFORMAL else color  # open: calibrated; filled: not calibrated
+                ax.errorbar(
+                    part["mean"],
+                    heights + offsets[method],
+                    xerr=part["half_width"],
+                    fmt="o",
+                    color=color,
+                    markerfacecolor=face,
+                    capsize=0,
+                    markersize=3,
+                    linewidth=1.0,
+                    label=labels[method],
+                    zorder=3,
+                )
+            ax.text(0.0, top, f"({letter}) {heading}", transform=ax.transAxes, va="bottom", ha="left", fontweight="bold")
+            ax.tick_params(axis="y", left=False, labelleft=False)
+            ax.spines["left"].set_visible(False)
+        for ax in (text, *axes):
+            for position in heights[:-1:2]:
+                ax.axhspan(position - 0.5, position + 0.5, color="0.95", linewidth=0, zorder=0)
+            ax.axhline(len(names) - 0.4, color="0.45", linewidth=0.8)
+        text.set_ylim(summary + 0.6, -0.6)
+        spacing = {} if figure.rmse_scale else {"columnspacing": 1.0, "handletextpad": 0.3}
+        fig.legend(*axes[0].get_legend_handles_labels(), loc="outside upper center", ncols=len(figure.methods), **spacing)
+        table = pd.concat(numbers, ignore_index=True)
+        columns = ["measure", "dataset", "method", "mean", "half_width", *(["unit"] if figure.rmse_scale else [])]
+        return save(fig, root, name, table[columns], scheme)
 
 
 def distribution_values(root: Path, scheme: str) -> pd.DataFrame:
@@ -770,6 +1001,8 @@ def draw_figure(root: Path, name: str, scheme: str = DEFAULT_SCHEME) -> list[Pat
         return coverage_figure(root, name, scheme)
     if isinstance(figure, Bars):
         return bars_figure(root, name, scheme)
+    if isinstance(figure, Forest):
+        return forest_figure(root, name, scheme)
     return distribution_figure(root, name, scheme)
 
 

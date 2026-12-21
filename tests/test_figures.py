@@ -356,3 +356,126 @@ def test_a_figure_is_written_as_pdf_png_and_svg_with_its_numbers(tmp_path):
     assert "Expected CDF" in first  # the text stays text, to be edited in a drawing program
     draw()
     assert files[2].read_text() == first  # nothing of the moment of writing in the file
+
+
+# --- forest plots: one row per dataset, the mean of each method and its interval ----------------
+
+LANES = ("Dropout", "Ensemble", "MVE", "CMVE", "Evidential", "QR", "CQR")
+
+
+def forest_table(tmp_path):
+    """A metric table with every measure of the forest plots, for every dataset, and the settings of the analysis."""
+    import shutil
+
+    kinds = [("dropout", "raw", 1.0), ("ensemble", "raw", 1.2), ("mve", "raw", 0.9), ("evidential", "raw", 1.4)]
+    kinds += [("quantile", "raw", 1.0), ("mve", "conformal", 0.3), ("quantile", "conformal", 0.2), ("mve", "scaled", 7.0)]
+    rows = []
+    for position, (_, dataset, _) in enumerate(figures.BAR_GROUPS["all"]):
+        for method, kind, value in kinds:
+            for repeat in range(3):
+                number = (1 + position) * (value + 0.1 * repeat)
+                measures = {column: number for column, _, _ in figures.BAR_MEASURES.values()}
+                rows.append({"dataset": dataset, "target": "y", "repeat": repeat, "protocol": "exchangeable", "draw": 0, "method": method, "calibration": kind} | measures)
+    (tmp_path / figures.results_dir("cluster")).mkdir(parents=True)
+    pd.DataFrame(rows).to_csv(tmp_path / figures.results_dir("cluster") / "metrics_sigma.csv", index=False)
+    (tmp_path / "config").mkdir()
+    shutil.copy(Path(__file__).parents[1] / "config" / "analysis.yaml", tmp_path / "config" / "analysis.yaml")
+
+
+def test_the_forest_plots_are_drawn_from_the_metric_table_of_every_dataset():
+    for name, measures, methods in (("rmse-spmn", ("rmse", "spmn"), SEVEN[:5]), ("calibration", ("auce", "ence", "nll"), LANES)):
+        figure = FIGURES[name]
+        assert isinstance(figure, figures.Forest) and figure.measures == measures and figure.methods == methods
+        assert figures.metric_table(name) == "sigma" and not figures.reads_predictions(name)
+        assert sorted(figures.figure_datasets(name)) == sorted(figures.TABLE_ORDER)
+
+
+def test_the_rows_of_a_forest_plot_are_the_datasets_from_the_largest_to_the_smallest():
+    sizes = pd.read_csv(Path(__file__).parents[1] / "data" / "reports" / "cleanup_summary.csv", index_col="dataset")["data_points"]
+    expected = sorted(figures.TABLE_ORDER, key=lambda dataset: -sizes[dataset])
+    assert list(figures.SIZE_ORDER) == expected
+    assert [dataset for _, dataset, _ in figures.forest_panels()] == expected
+    assert set(figures.RMSE_UNITS) == set(figures.TABLE_ORDER)  # what the value 1.0 of the normalized RMSE is, in each
+
+
+def test_bar_values_as_measured_and_refusing_values_that_are_not_finite(tmp_path):
+    forest_table(tmp_path)
+    plain = figures.bar_values(tmp_path, "rmse", "all", "cluster", SEVEN[:5], normalize=False)
+    first = figures.BAR_GROUPS["all"][0][0]
+    assert plain[plain["label"] == first].groupby("method")["values"].mean()["Evidential"] == pytest.approx(1.5)
+    table = pd.read_csv(tmp_path / figures.results_dir("cluster") / "metrics_sigma.csv")
+    table.loc[(table["method"] == "evidential") & (table["repeat"] == 0), "ence"] = np.nan
+    table.to_csv(tmp_path / figures.results_dir("cluster") / "metrics_sigma.csv", index=False)
+    assert (figures.bar_values(tmp_path, "ence", "all", "cluster", LANES)["values"] == 0).any()  # the bar charts, as before
+    with pytest.raises(ValueError, match="not finite"):
+        figures.bar_values(tmp_path, "ence", "all", "cluster", LANES, strict=True)
+
+
+def test_the_last_row_of_a_forest_plot_is_the_mean_over_the_datasets_in_each_repeat(tmp_path):
+    forest_table(tmp_path)
+    names, cube = figures.forest_values(tmp_path, "spmn", "cluster", SEVEN[:5])
+    assert names == [title for title, _, _ in figures.forest_panels()] and cube.shape == (15, 3, 5)
+    rows = figures.forest_rows(names, cube, SEVEN[:5])
+    assert list(dict.fromkeys(rows["dataset"])) == [*names, "Mean"] and len(rows) == 16 * 5
+    mean = rows[(rows["dataset"] == "Mean") & (rows["method"] == "Dropout")].iloc[0]
+    per_repeat = cube[:, :, 0].mean(axis=0)
+    expected, half_width = figures.mean_and_interval(per_repeat[:, None])
+    assert mean["mean"] == pytest.approx(expected[0]) and mean["half_width"] == pytest.approx(half_width[0])
+    assert per_repeat.tolist() == pytest.approx([8 * (1.0 + 0.1 * repeat) for repeat in range(3)])
+
+
+def drawn_forest(tmp_path, monkeypatch, name):
+    import matplotlib
+
+    forest_table(tmp_path)
+    saved = []
+    monkeypatch.setattr(figures, "save", lambda fig, root, name, numbers, scheme: saved.append((fig, numbers)) or [])
+    figures.use_original_style()
+    before = dict(matplotlib.rcParams)
+    figures.draw_figure(tmp_path, name, "cluster")
+    assert dict(matplotlib.rcParams) == before  # the style of these figures is not left for the next one
+    return saved[0]
+
+
+def test_the_forest_plot_of_the_rmse_and_the_rank_correlation(tmp_path, monkeypatch):
+    fig, numbers = drawn_forest(tmp_path, monkeypatch, "rmse-spmn")
+    assert tuple(fig.get_size_inches()) == pytest.approx((7.0, 4.55))  # the width of a two-column page
+    text, *panels = fig.axes
+    written = [item.get_text() for item in text.texts]
+    names = [title for title, _, _ in figures.forest_panels()]
+    assert [word for word in written if word in names] == names and {"Dataset", "RMSE at 1.0", "Mean"} <= set(written)
+    assert "kcal/mol/atom" in written and "% bound" in written  # the unit of what 1.0 stands for
+    headings = [item.get_text() for panel in panels for item in panel.texts]
+    assert headings == ["(a) Normalized RMSE", "(b) Uncertainty–error rank correlation"]
+    (legend,) = fig.legends
+    assert [item.get_text() for item in legend.get_texts()] == ["Dropout", "Ensemble", "MVE", "Evidential", "QR (68.27%)"]
+    assert set(numbers["measure"]) == {"rmse", "spmn", "rmse_at_1.0"}
+    scale = numbers[numbers["measure"] == "rmse_at_1.0"].set_index("dataset")
+    position = names.index("QM7")
+    assert scale.loc["QM7", "mean"] == pytest.approx((1 + [d for _, d, _ in figures.BAR_GROUPS["all"]].index("qm7")) * 1.2)
+    assert scale.loc["QM7", "unit"] == "kcal/mol/atom" and position == list(figures.SIZE_ORDER).index("qm7")
+    rmse = numbers[(numbers["measure"] == "rmse") & (numbers["dataset"] != "Mean")]
+    assert rmse.groupby("dataset")["mean"].mean().tolist() == pytest.approx([1.0] * 15)  # normalized per dataset
+
+
+def test_the_forest_plot_of_the_calibration_measures(tmp_path, monkeypatch):
+    from matplotlib.colors import to_hex
+
+    fig, numbers = drawn_forest(tmp_path, monkeypatch, "calibration")
+    assert tuple(fig.get_size_inches()) == pytest.approx((7.0, 6.9))
+    text, *panels = fig.axes
+    headings = [item.get_text() for panel in panels for item in panel.texts]
+    assert headings == ["(a) Miscalibration area", "(b) ENCE", "(c) Negative log likelihood"]
+    # The largest values are far from the others: nearly linear axes near zero, logarithmic far from it.
+    assert [panel.get_xscale() for panel in panels] == ["linear", "asinh", "asinh"]
+    (legend,) = fig.legends
+    labels = [item.get_text() for item in legend.get_texts()]
+    assert labels == ["Dropout", "Ensemble", "MVE", "CMVE", "Evidential", "QR (68.27%)", "CQR (68.27%)"]
+    markers = {label: container.lines[0] for label, container in zip(LANES, panels[0].containers, strict=True)}
+    for calibrated, counterpart in (("CMVE", "MVE"), ("CQR", "QR")):  # open circles in the color of the uncalibrated method
+        assert to_hex(markers[calibrated].get_markerfacecolor()) == "#ffffff"
+        assert markers[calibrated].get_markeredgecolor() == markers[counterpart].get_markeredgecolor()
+        assert markers[counterpart].get_markerfacecolor() == markers[counterpart].get_markeredgecolor()
+    assert [to_hex(markers[label].get_color()) for label in SEVEN[:5]] == ["#0072b2", "#d55e00", "#009e73", "#56b4e9", "#e69f00"]
+    assert set(numbers["measure"]) == {"auce", "ence", "nll"} and set(numbers["method"]) == set(LANES)
+    assert len(numbers) == 3 * 16 * 7
