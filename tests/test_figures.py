@@ -69,9 +69,12 @@ def test_interval_is_students_t_over_the_repeats():
     assert (low + high) / 2 == pytest.approx(3.0) and high - low == pytest.approx(2 * half_width[0])
 
 
-def test_colors_follow_the_order_of_the_original_figures():
-    assert BENCHMARK == ("Dropout", "Ensemble", "MVE", "Evidential", "CQR", "QR")
-    assert [COLORS[label] for label in BENCHMARK] == ["C0", "C1", "C2", "C3", "C4", "C5"]
+def test_methods_follow_the_sequence_of_the_manuscript_and_keep_the_colors_of_the_original_figures():
+    assert BENCHMARK == ("Ensemble", "Dropout", "Evidential", "MVE", "QR", "CQR")
+    assert figures.UNCALIBRATED == ("Ensemble", "Dropout", "Evidential", "MVE", "QR")
+    assert (*figures.UNCALIBRATED, *figures.CONFORMAL) == ("Ensemble", "Dropout", "Evidential", "MVE", "QR", "CMVE", "CQR")
+    # The color belongs to the method, not to its place in the sequence.
+    assert COLORS == {"Dropout": "C0", "Ensemble": "C1", "MVE": "C2", "Evidential": "C3", "CQR": "C4", "QR": "C5"}
 
 
 def test_every_figure_names_known_datasets(tmp_path):
@@ -94,7 +97,7 @@ def test_bars_average_draws_and_normalize_rmse(tmp_path):
     (tmp_path / figures.results_dir("cluster")).mkdir(parents=True)
     pd.DataFrame(rows).to_csv(tmp_path / figures.results_dir("cluster") / "metrics_sigma.csv", index=False)
     values = figures.bar_values(tmp_path, "rmse", "2", "cluster")
-    assert set(values["method"]) == {"Dropout", "Ensemble", "MVE", "Evidential", "CQR"}  # no QR in this chart
+    assert set(values["method"]) == {"Ensemble", "Dropout", "Evidential", "MVE", "CQR"}  # no QR in this chart
     hlm = values[values["label"] == "HLM"]
     assert len(hlm) == 10  # 5 methods x 2 repeats, draws averaged
     assert hlm["values"].mean() == pytest.approx(1.0)
@@ -129,10 +132,10 @@ def test_coverage_is_averaged_over_draws_per_level(tmp_path):
 
 
 def test_the_curves_of_the_larger_datasets_show_only_uncalibrated_methods():
-    uncalibrated = ("Dropout", "Ensemble", "MVE", "Evidential", "QR")
+    uncalibrated = ("Ensemble", "Dropout", "Evidential", "MVE", "QR")
     assert figures.curve_labels(FIGURES["rmse_higher-N"]) == uncalibrated
     assert figures.curve_labels(FIGURES["cal_higher-N"]) == uncalibrated
-    assert figures.curve_labels(FIGURES["rmse_lower-N"]) == ("Dropout", "Ensemble", "MVE", "Evidential", "CQR")
+    assert figures.curve_labels(FIGURES["rmse_lower-N"]) == ("Ensemble", "Dropout", "Evidential", "MVE", "CQR")
     assert figures.curve_labels(FIGURES["cal_lower-N"]) == BENCHMARK
 
 
@@ -152,8 +155,8 @@ def test_calibrated_methods_are_solid_in_the_color_of_their_dashed_uncalibrated_
     figure = FIGURES["cal_higher-N"]
     assert figure.conformal == ("CMVE", "CQR")
     styles = figures.curve_styles(figure)
-    assert list(styles) == ["Dropout", "Ensemble", "MVE", "Evidential", "QR", "CMVE", "CQR"]
-    assert {styles[label]["linestyle"] for label in ("Dropout", "Ensemble", "MVE", "Evidential", "QR")} == {"--"}
+    assert list(styles) == ["Ensemble", "Dropout", "Evidential", "MVE", "QR", "CMVE", "CQR"]
+    assert {styles[label]["linestyle"] for label in ("Ensemble", "Dropout", "Evidential", "MVE", "QR")} == {"--"}
     assert styles["CMVE"] == {"color": COLORS["MVE"], "linestyle": "-"}
     assert styles["CQR"] == {"color": COLORS["QR"], "linestyle": "-"}
     usual = figures.curve_styles(FIGURES["cal_lower-N"])  # the other figures are as they were
@@ -175,7 +178,7 @@ def test_calibrated_methods_are_solid_in_the_color_of_their_dashed_uncalibrated_
 
 @pytest.mark.parametrize("group", ["higher-N", "tdc"])
 def test_the_groups_drawn_before_and_after_calibration(group):
-    uncalibrated = ("Dropout", "Ensemble", "MVE", "Evidential", "QR")
+    uncalibrated = ("Ensemble", "Dropout", "Evidential", "MVE", "QR")
     assert figures.curve_labels(FIGURES[f"rmse_{group}"]) == uncalibrated
     calibration = FIGURES[f"cal_{group}"]
     assert figures.curve_labels(calibration) == uncalibrated
@@ -199,7 +202,7 @@ def test_a_legend_that_does_not_fit_in_a_panel_goes_in_one_row_under_the_panels(
 
 
 def test_the_summary_of_the_rmse_shows_only_uncalibrated_methods(tmp_path):
-    uncalibrated = ("Dropout", "Ensemble", "MVE", "Evidential", "QR")
+    uncalibrated = ("Ensemble", "Dropout", "Evidential", "MVE", "QR")
     assert FIGURES["rmse_1"].methods == uncalibrated
     assert FIGURES["rmse_2"].methods is None and FIGURES["rmse_1"].conformal == ()
     rows = []
@@ -229,7 +232,7 @@ def test_the_legend_of_the_rmse_summary_is_one_row_above_the_bars(tmp_path, monk
     figures.bars_figure(tmp_path, "rmse_1", "cluster")
     (ax,) = drawn[0].axes
     legend = ax.get_legend()
-    assert [text.get_text() for text in legend.get_texts()] == ["Dropout", "Ensemble", "MVE", "Evidential", "QR"]
+    assert [text.get_text() for text in legend.get_texts()] == ["Ensemble", "Dropout", "Evidential", "MVE", "QR"]
     assert legend._ncols == 5
     drawn[0].canvas.draw()
     box = legend.get_window_extent().transformed(ax.transData.inverted())
@@ -238,7 +241,7 @@ def test_the_legend_of_the_rmse_summary_is_one_row_above_the_bars(tmp_path, monk
     assert ax.get_ylim()[1] < 1.25 * max(tops)  # and the bars fill most of the height
 
 
-SEVEN = ("Dropout", "Ensemble", "MVE", "Evidential", "QR", "CMVE", "CQR")
+SEVEN = ("Ensemble", "Dropout", "Evidential", "MVE", "QR", "CMVE", "CQR")
 
 
 def sigma_table(tmp_path, column, group="1"):
@@ -289,7 +292,7 @@ def test_the_summaries_of_the_uncertainty_show_the_methods_before_and_after_cali
 
 def test_the_other_bar_charts_are_as_they_were():
     assert figures.bar_methods(FIGURES["auce_2"]) == BENCHMARK
-    assert figures.bar_methods(FIGURES["spmn_2"]) == ("Dropout", "Ensemble", "MVE", "Evidential", "CQR")
+    assert figures.bar_methods(FIGURES["spmn_2"]) == ("Ensemble", "Dropout", "Evidential", "MVE", "CQR")
     assert figures.bar_styles(FIGURES["auce_2"]) == {label: {"color": COLORS[label], "hatch": None} for label in BENCHMARK}
 
 
@@ -360,7 +363,7 @@ def test_a_figure_is_written_as_pdf_png_and_svg_with_its_numbers(tmp_path):
 
 # --- forest plots: one row per dataset, the mean of each method and its interval ----------------
 
-LANES = ("Dropout", "Ensemble", "MVE", "CMVE", "Evidential", "QR", "CQR")
+LANES = ("Ensemble", "Dropout", "Evidential", "MVE", "QR", "CMVE", "CQR")
 
 
 def forest_table(tmp_path):
@@ -418,7 +421,7 @@ def test_the_last_row_of_a_forest_plot_is_the_mean_over_the_datasets_in_each_rep
     rows = figures.forest_rows(names, cube, SEVEN[:5])
     assert list(dict.fromkeys(rows["dataset"])) == [*names, "Mean"] and len(rows) == 16 * 5
     mean = rows[(rows["dataset"] == "Mean") & (rows["method"] == "Dropout")].iloc[0]
-    per_repeat = cube[:, :, 0].mean(axis=0)
+    per_repeat = cube[:, :, SEVEN.index("Dropout")].mean(axis=0)
     expected, half_width = figures.mean_and_interval(per_repeat[:, None])
     assert mean["mean"] == pytest.approx(expected[0]) and mean["half_width"] == pytest.approx(half_width[0])
     assert per_repeat.tolist() == pytest.approx([8 * (1.0 + 0.1 * repeat) for repeat in range(3)])
@@ -448,7 +451,7 @@ def test_the_forest_plot_of_the_rmse_and_the_rank_correlation(tmp_path, monkeypa
     headings = [item.get_text() for panel in panels for item in panel.texts]
     assert headings == ["(a) Normalized RMSE", "(b) Uncertainty–error rank correlation"]
     (legend,) = fig.legends
-    assert [item.get_text() for item in legend.get_texts()] == ["Dropout", "Ensemble", "MVE", "Evidential", "QR (68.27%)"]
+    assert [item.get_text() for item in legend.get_texts()] == ["Ensemble", "Dropout", "Evidential", "MVE", "QR (68.27%)"]
     assert set(numbers["measure"]) == {"rmse", "spmn", "rmse_at_1.0"}
     scale = numbers[numbers["measure"] == "rmse_at_1.0"].set_index("dataset")
     position = names.index("QM7")
@@ -470,13 +473,14 @@ def test_the_forest_plot_of_the_calibration_measures(tmp_path, monkeypatch):
     assert [panel.get_xscale() for panel in panels] == ["linear", "asinh", "asinh"]
     (legend,) = fig.legends
     labels = [item.get_text() for item in legend.get_texts()]
-    assert labels == ["Dropout", "Ensemble", "MVE", "CMVE", "Evidential", "QR (68.27%)", "CQR (68.27%)"]
+    assert labels == ["Ensemble", "Dropout", "Evidential", "MVE", "QR (68.27%)", "CMVE", "CQR (68.27%)"]
     markers = {label: container.lines[0] for label, container in zip(LANES, panels[0].containers, strict=True)}
     for calibrated, counterpart in (("CMVE", "MVE"), ("CQR", "QR")):  # open circles in the color of the uncalibrated method
         assert to_hex(markers[calibrated].get_markerfacecolor()) == "#ffffff"
         assert markers[calibrated].get_markeredgecolor() == markers[counterpart].get_markeredgecolor()
         assert markers[counterpart].get_markerfacecolor() == markers[counterpart].get_markeredgecolor()
-    assert [to_hex(markers[label].get_color()) for label in SEVEN[:5]] == ["#0072b2", "#d55e00", "#009e73", "#56b4e9", "#e69f00"]
+    colors = {"Dropout": "#0072b2", "Ensemble": "#d55e00", "MVE": "#009e73", "Evidential": "#56b4e9", "QR": "#e69f00"}  # of the method, wherever it is
+    assert {label: to_hex(markers[label].get_color()) for label in SEVEN[:5]} == colors
     assert set(numbers["measure"]) == {"auce", "ence", "nll"} and set(numbers["method"]) == set(LANES)
     assert len(numbers) == 3 * 16 * 7
 
@@ -484,7 +488,7 @@ def test_the_forest_plot_of_the_calibration_measures(tmp_path, monkeypatch):
 # --- the curves of six selected datasets, for the main text ----------------------------------------
 
 SELECTED = ("enamine", "ld50", "lipo", "solubility", "clearance", "freesolv")
-RAW_METHODS = ("Dropout", "Ensemble", "MVE", "Evidential", "QR")
+RAW_METHODS = ("Ensemble", "Dropout", "Evidential", "MVE", "QR")
 
 
 def test_the_selected_figures_are_the_raw_methods_on_six_datasets_from_the_largest_to_the_smallest():
@@ -553,7 +557,7 @@ def test_the_calibration_curve_of_qr_is_made_of_its_trained_levels(monkeypatch):
 def test_the_legend_of_the_confidence_curves_gives_the_nominal_coverage_of_qr_as_in_the_forest_plots(monkeypatch):
     fig, numbers, _ = drawn_selected(monkeypatch, "rmse_selected")
     legend = [text.get_text() for text in fig.legends[0].get_texts()]
-    assert legend == ["Dropout", "Ensemble", "MVE", "Evidential", "QR (68.27%)"]
+    assert legend == ["Ensemble", "Dropout", "Evidential", "MVE", "QR (68.27%)"]
     assert set(numbers["method"]) == set(RAW_METHODS)  # the numbers keep the names of the methods
 
 

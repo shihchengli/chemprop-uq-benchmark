@@ -426,9 +426,11 @@ uv run uqbench figures rmse_higher-N      # one figure, by the file name the man
 draws the figures of the manuscript and its Supporting Information that this
 benchmark can produce, into `figures/<scheme>/`: each as PDF, PNG and SVG, with a CSV file
 of the numbers it shows. The drawing code follows the notebook of the
-original study, so the figures look the same: style, sizes, labels, order of
-the methods and colors (Dropout, Ensemble, MVE, Evidential, CQR, QR, in the
-order of the color cycle). The original figures use Arial; where it is not
+original study, so the figures look the same: style, sizes, labels and the
+color of each method (the color cycle for Dropout, Ensemble, MVE, Evidential,
+CQR, QR). In every figure the methods are in the sequence of the manuscript:
+Ensemble, Dropout, Evidential, MVE, QR, CMVE, CQR (those of them the figure
+shows). The original figures use Arial; where it is not
 installed, Liberation Sans is used, which has the same letter widths.
 
 | Files | Figure |

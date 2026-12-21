@@ -3,8 +3,9 @@
 Each figure is drawn for one split scheme and written to ``figures/<scheme>/``
 under the file name the manuscript uses, as PDF, PNG and SVG, next to a CSV file with the numbers that are drawn. The
 drawing code follows the notebook of the original study ("3.1 Uncertainty
-Benchmarking"): same style, sizes, labels, order of the methods and colors
-(the color cycle in the order Dropout, Ensemble, MVE, Evidential, CQR, QR).
+Benchmarking"): same style, sizes, labels and colors of the methods (the color
+cycle for Dropout, Ensemble, MVE, Evidential, CQR, QR). The methods are in the
+sequence of the manuscript: Ensemble, Dropout, Evidential, MVE, QR, CMVE, CQR.
 
 What is drawn
     The held-back molecules of a repeat are divided at random into calibration
@@ -124,15 +125,18 @@ from .train import dataset_sizes, load_training
 FIGURES_DIR = Path("figures")
 # Raise this number when the figures change, so that the workflow (Snakefile)
 # draws them again.
-FORMAT = 2
+FORMAT = 3
 CUTOFFS = np.arange(0, 1, 0.02)
 LEVELS = np.arange(101) / 100
 CONFIDENCE = 0.95
 
-VARIANCE_METHODS = {"Dropout": "dropout", "Ensemble": "ensemble", "MVE": "mve", "Evidential": "evidential"}
-# The order sets the colors: the n-th method takes the n-th color of the cycle.
-BENCHMARK = (*VARIANCE_METHODS, "CQR", "QR")
-COLORS = {label: f"C{position}" for position, label in enumerate(BENCHMARK)}
+# The methods are always in the sequence of the manuscript: Ensemble, Dropout, Evidential, MVE, QR, CMVE, CQR
+# (a figure shows those of them it has, in this order).
+VARIANCE_METHODS = {"Ensemble": "ensemble", "Dropout": "dropout", "Evidential": "evidential", "MVE": "mve"}
+BENCHMARK = (*VARIANCE_METHODS, "QR", "CQR")
+# The color belongs to the method, whatever its place in the sequence: those of the original figures,
+# where the methods were in another order (Dropout, Ensemble, MVE, Evidential, CQR, QR).
+COLORS = {"Dropout": "C0", "Ensemble": "C1", "MVE": "C2", "Evidential": "C3", "CQR": "C4", "QR": "C5"}
 # The methods as the models give them, without calibration on the calibration half.
 UNCALIBRATED = (*VARIANCE_METHODS, "QR")
 # Conformally calibrated method -> (method in the interval table, its uncalibrated counterpart).
@@ -190,10 +194,10 @@ SIZE_ORDER = ("qm9_dipole", "enamine", "ld50", "qm7", "lipo", "hlm", "rlm", "ppb
 LOG_UNITS = "log units"
 RMSE_UNITS = {"qm9_dipole": "D", "enamine": "kcal/mol", "freesolv": "kcal/mol", "qm7": "kcal/mol/atom", "ppbr": "% bound"}
 RMSE_UNITS |= {dataset: LOG_UNITS for dataset in SIZE_ORDER if dataset not in RMSE_UNITS}
-# The methods of the forest plot of the calibration measures: each calibrated method under its counterpart.
-FOREST_LANES = ("Dropout", "Ensemble", "MVE", "CMVE", "Evidential", "QR", "CQR")
-# Colors of the forest plots (Okabe and Ito), told apart with any color vision.
-FOREST_COLORS = {"Dropout": "#0072B2", "Ensemble": "#D55E00", "MVE": "#009E73", "Evidential": "#56B4E9", "QR": "#E69F00"}
+# The methods of the forest plot of the calibration measures: the uncalibrated ones, then the calibrated ones.
+FOREST_LANES = (*UNCALIBRATED, *CONFORMAL)
+# Colors of the forest plots (Okabe and Ito), told apart with any color vision. A calibrated method has the color of its counterpart.
+FOREST_COLORS = {"Ensemble": "#D55E00", "Dropout": "#0072B2", "Evidential": "#56B4E9", "MVE": "#009E73", "QR": "#E69F00"}
 # measure -> (heading of its panel, value marked by a vertical line)
 FOREST_PANELS = {
     "rmse": ("Normalized RMSE", 1.0),
