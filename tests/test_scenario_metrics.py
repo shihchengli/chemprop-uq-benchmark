@@ -114,3 +114,13 @@ def test_h298_bins_are_given_by_the_clean_value():
     result = rows(table)
     bins = result[(result["grouping"] == "h298_bin") & (result["method"] == "mve") & (result["calibration"] == "raw")]
     assert bins["n"].sum() == N // 2
+
+
+def test_bins_are_also_reported_inside_and_outside_the_domain_separately():
+    table = predictions()
+    table["y_clean"] = np.where(np.arange(N) % 2 == 0, -361.0, -331.0)  # two bins of 30
+    table.loc[table.index % 4 == 0, "in_domain"] = False
+    result = rows(table)
+    bins = result[(result["grouping"] == "domain_bin") & (result["method"] == "mve") & (result["calibration"] == "raw")]
+    assert set(bins["group"]) == {"True|-360", "False|-360", "True|-330"}
+    assert bins["n"].sum() == N // 2

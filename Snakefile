@@ -36,6 +36,7 @@ from uqbench import figures as figure_code
 from uqbench import store
 from uqbench.config import load_config, source_path
 from uqbench.metrics import ANALYSIS_CONFIG, FORMAT as METRICS_FORMAT
+from uqbench.controlled_figures import CONTROLLED_FIGURES
 from uqbench.scenarios import SCHEME as CONTROLLED
 from uqbench.split import load_split_parameters, scheme_parameters
 
@@ -308,9 +309,20 @@ def controlled_predictions(wildcards):
 
 
 rule controlled:
-    """The measures of the controlled experiments, by group of molecules."""
+    """The measures and figures of the controlled experiments."""
     input:
         "results/controlled/metrics_groups.csv",
+        expand("figures/controlled/{figure}.{format}", figure=CONTROLLED_FIGURES, format=["pdf", "svg"]),
+
+
+rule controlled_figures:
+    """Draw the figures of the controlled experiments from their measures."""
+    input:
+        "results/controlled/metrics_groups.csv",
+    output:
+        expand("figures/controlled/{figure}.{format}", figure=CONTROLLED_FIGURES, format=["pdf", "png", "svg", "csv"]),
+    shell:
+        "uqbench scenario-figures"
 
 
 rule controlled_metrics:

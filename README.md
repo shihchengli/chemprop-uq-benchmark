@@ -457,6 +457,19 @@ antibiotic screening (`stokes`, `stokes_dist`) and of the comparison of mean
 and median quantile models (`CQR_average_median_*`, `CQR_error_dist*`,
 `CQR_avg_minus_median_diff*`, `distribution_agnostic_calibration_*`).
 
+## Controlled experiments
+
+Three experiments of the manuscript change the data on purpose: noise added to the labels of some molecules (systematic noise on the group-additivity pool, and on QM9), training on a part of the molecules (domain shift: 7 to 9 heavy atoms, H298 below -350, no nitrogen), and noise on all molecules. They are run once per scenario (`config/scenarios.yaml`, `src/uqbench/scenarios.py`), as the scheme `controlled`, with the same stages and the same checks as the benchmark and a calibration set that is disjoint from the training and validation molecules (an eighth of their number).
+
+```
+uqbench --scheme controlled train --gpus 0,1,2,3,4,5,6 --per-gpu 2   # 28 models; the folds are written first
+uqbench --scheme controlled predict --gpus 0,1,2,3,4,5,6
+uqbench --scheme controlled manifests
+uv run snakemake controlled        # results/controlled/metrics_groups.csv and figures/controlled/
+```
+
+The scenarios are trained with the architecture of the study the manuscript reports (hidden size 1,000, one hidden layer of 1,000 in the feed-forward network, depth 4, batch size 50, 50 epochs). Their predictions are stored with `subset` 0 for a calibration and 1 for a test molecule and with the columns the analysis groups by (`in_domain`, `heavy_atoms`, `has_nitrogen`, `high_noise`, `y_clean`). `results/controlled/metrics_groups.csv` has, for every scenario, method (CMVE and CQR are the conformalized MVE and quantile models) and group of molecules, the errors, the mean standard deviation, the coverage and the conformal correction Delta. The `h298` of QM9 is the total enthalpy in Hartree, as in the study; the noise levels and the threshold are in the same unit. Predictions of this scheme are bundled by `uqbench results pack` once its manifest lists them.
+
 ## Dataset table of the manuscript
 
 ```bash

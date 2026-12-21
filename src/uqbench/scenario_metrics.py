@@ -27,8 +27,8 @@ calibration and group of test molecules:
 Groups (``grouping``, ``group``): ``all``; ``domain`` (inside or outside the
 domain the models were trained on); ``nitrogen`` (the molecule has a nitrogen
 atom); ``noise`` (the molecule is in the group with the larger noise);
-``heavy_atoms``; and ``h298_bin`` (the clean value rounded to a multiple of
-30, the centre of its bin).
+``heavy_atoms``; ``h298_bin`` (the clean value rounded to a multiple of 30, the
+centre of its bin); and ``domain_bin`` (``<in_domain>|<bin centre>``).
 """
 
 from __future__ import annotations
@@ -96,6 +96,12 @@ def groups_of(table: pd.DataFrame, test: np.ndarray):
         centre = (np.round(table["y_clean"] / BIN) * BIN).astype(int)
         for value in sorted(centre[test].unique()):
             yield "h298_bin", str(value), test & (centre == value).to_numpy()
+        if "in_domain" in table:
+            # Inside and outside the domain in the same bin, as "<in_domain>|<bin>".
+            inside = table["in_domain"].astype(bool)
+            for domain in (True, False):
+                for value in sorted(centre[test & (inside == domain).to_numpy()].unique()):
+                    yield "domain_bin", f"{domain}|{value}", test & (inside == domain).to_numpy() & (centre == value).to_numpy()
 
 
 def group_rows(table: pd.DataFrame, sigma_alpha: float) -> list[dict]:
