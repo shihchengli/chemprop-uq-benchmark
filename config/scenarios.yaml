@@ -1,0 +1,93 @@
+# The controlled experiments (`uqbench --scheme controlled ...`, src/uqbench/scenarios.py).
+#
+# Each scenario is trained once (repeat 0) on molecules of one cleaned dataset,
+# with a calibration set that is disjoint from the training and validation
+# molecules and is an eighth of their number (in the benchmark, 10% of the data
+# points against 70% + 10%). The models are those of config/training.yaml named
+# in `methods`, with the quantile level 0.3173 only (the interval of one
+# standard deviation), trained with the architecture of Heid et al. as in the
+# study the manuscript reports (hidden size 1,000 in the message passing and in
+# one hidden layer of the feed-forward network, depth 4, batch size 50, 50
+# epochs). The conformalized MVE model (CMVE) is the MVE model recalibrated in
+# the analysis and needs no training of its own.
+#
+# kinds of scenario (see uqbench.scenarios.scenario_table):
+#   noise_pool  trained on the `train` part of the Heid et al. pool, with noisy
+#               labels; calibrated on noisy labels and tested on clean labels
+#               of molecules of the other part.
+#   shift       trained on molecules inside a domain, tested on the molecules
+#               inside it that are left and on all those outside it.
+#   noise_all   noise added to the labels of the molecules, in every role.
+#
+# `roles`: train_val (number, or fraction of the eligible molecules), the
+# fraction of those that validate, the calibration set (`eighth`), where it is
+# drawn from and the optional cap of the test set; see assign_roles.
+#
+# The enthalpy `h298` of QM9 is the total enthalpy at 298 K in Hartree (not
+# kcal/mol); the thresholds and noise levels below are in these units, as in
+# the study the manuscript reports.
+
+training:
+  epochs: 50
+  chemprop_options:
+    message-hidden-dim: 1000
+    depth: 4
+    ffn-hidden-dim: 1000
+    ffn-num-layers: 1   # hidden layers; Chemprop 1's `ffn_num_layers 2` counts the output layer too
+    batch-size: 50
+  quantile_alphas: [0.3173]
+
+scenarios:
+  noise20_nitrogen:
+    base: enthalpy_noise
+    kind: noise_pool
+    target: h298_noise_nitrogen
+    clean: h298
+    high_noise: has_nitrogen
+    methods: [ensemble, dropout, mve, evidential, quantile]
+    roles: {train_val: 1.0, val_fraction: 0.2, cal: eighth, cal_pool: ineligible, test_size: 100000, seed: 101}
+  noise20_half:
+    base: enthalpy_noise
+    kind: noise_pool
+    target: h298_noise_positive
+    clean: h298
+    high_noise: positive
+    methods: [ensemble, dropout, mve, evidential, quantile]
+    roles: {train_val: 1.0, val_fraction: 0.2, cal: eighth, cal_pool: ineligible, test_size: 100000, seed: 102}
+
+  heavy_atoms_h298:
+    base: qm9
+    kind: shift
+    target: h298
+    domain: {heavy_atoms: {min: 7}}
+    methods: [mve, quantile]
+    roles: {train_val: 100000, val_fraction: 0.2, cal: eighth, cal_pool: eligible, test_size: null, seed: 201}
+  values_split_h298:
+    base: qm9
+    kind: shift
+    target: h298
+    domain: {h298: {max: -350.0}}
+    methods: [mve, quantile]
+    roles: {train_val: 100000, val_fraction: 0.2, cal: eighth, cal_pool: eligible, test_size: null, seed: 202}
+  nitrogen_free_h298:
+    base: qm9
+    kind: shift
+    target: h298
+    domain: {has_nitrogen: false}
+    methods: [mve, quantile]
+    roles: {train_val: 40000, val_fraction: 0.2, cal: eighth, cal_pool: eligible, test_size: null, seed: 203}
+
+  qm9_noise5:
+    base: qm9
+    kind: noise_all
+    target: h298_noisy
+    noise: {target: h298, high_if: has_nitrogen, high: 5.0, low: 5.0, seed: 301}
+    methods: [mve, quantile]
+    roles: {train_val: 0.8, val_fraction: 0.125, cal: eighth, cal_pool: eligible, test_size: null, seed: 301}
+  qm9_noise5_nitrogen:
+    base: qm9
+    kind: noise_all
+    target: h298_noisy
+    noise: {target: h298, high_if: has_nitrogen, high: 5.0, low: 0.0, seed: 302}
+    methods: [mve, quantile]
+    roles: {train_val: 0.8, val_fraction: 0.125, cal: eighth, cal_pool: eligible, test_size: null, seed: 302}

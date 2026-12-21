@@ -38,6 +38,7 @@ import yaml
 
 from . import store
 from .download import USER_AGENT
+from .scenarios import SCHEME as CONTROLLED
 from .split import load_split_parameters
 from .train import MODEL_FILE, fold_dir
 from .train import manifest_path as training_manifest_path
@@ -96,7 +97,9 @@ def passes(content: bytes, check: tuple[str, object]) -> bool:
 
 
 def schemes_of(root: Path) -> list[str]:
-    return load_split_parameters(root)["schemes"]
+    """The schemes whose results are bundled: those of ``config/splits.yaml``, and ``controlled`` once it has predictions."""
+    schemes = list(load_split_parameters(root)["schemes"])
+    return [*schemes, CONTROLLED] if not store.read_manifest(root, CONTROLLED).empty else schemes
 
 
 def problems(root: Path, scheme: str, kind: str) -> tuple[int, list[str]]:

@@ -62,13 +62,25 @@ from . import store
 from .clean import verify_processed
 from .config import load_config
 from .download import sha256_of
+from .scenarios import GROUP_COLUMNS, SCHEME as CONTROLLED, scenario_sha256, scenario_spec
+from .scenarios import held_back_frame as scenario_held_back
 from .split import DEFAULT_SCHEME, splits_dir
 from .store import FORMAT, manifest_path, model_file, repeat_dir
 from .train import MODEL_FILE, ONE_THREAD, Job, fold_dir, job_state, list_jobs, load_training
 
 
 def held_back_frame(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> pd.DataFrame:
-    """Return the cleaned rows of the molecules held back in a repeat, with their subset."""
+    """Return the cleaned rows of the molecules held back in a repeat, with their subset.
+
+    For a scenario of the scheme ``controlled`` the subset is 0 for a calibration and 1 for a test
+    molecule, and the group columns of the analysis are included.
+    """
+    if scheme == CONTROLLED:
+        frame = scenario_held_back(root, dataset)
+        held_back = pd.read_csv(root / fold_dir(scheme, dataset, repeat) / "held_back.csv")["id"]
+        if set(frame["id"]) != set(held_back):
+            raise RuntimeError(f"{dataset}: the held-back molecules are not those the models were trained without")
+        return frame
     held_back = pd.read_csv(root / fold_dir(scheme, dataset, repeat) / "held_back.csv")["id"]
     frame = pd.read_csv(verify_processed(root, dataset))
     subsets = pd.read_csv(root / splits_dir(scheme) / f"{dataset}.csv").set_index("id")["subset"]
@@ -101,7 +113,9 @@ def model_plan(root: Path, job: Job) -> dict:
         "model": job.model,
         "format": FORMAT,
         "held_back_sha256": sha256_of(directory / "held_back.csv"),
-        "processed_sha256": sha256_of(root / "data" / "processed" / f"{job.dataset}.csv"),
+        "processed_sha256": scenario_sha256(root, job.dataset)
+        if job.scheme == CONTROLLED
+        else sha256_of(root / "data" / "processed" / f"{job.dataset}.csv"),
         "model_sha256": json.loads((root / job.path / "job.json").read_text())["model_sha256"],
     }
     if job.model == "dropout":
@@ -236,14 +250,20 @@ def predict_models(root: Path, jobs: list[Job], frame: pd.DataFrame, targets: li
         molecules.unlink(missing_ok=True)
 
 
-def keys_table(frame: pd.DataFrame, targets: list[str]) -> pd.DataFrame:
-    """Return the rows of ``keys.csv``: the held-back molecules once per target, with its reference value."""
+def keys_table(frame: pd.DataFrame, targets: list[str], extra: tuple[str, ...] = ()) -> pd.DataFrame:
+    """Return the rows of ``keys.csv``: the held-back molecules once per target, with its reference value.
+
+    ``extra`` names further columns of ``frame`` that are kept after ``y`` (those present are written).
+    """
     keys = ["id", *(["species"] if "species" in frame else []), "subset"]
     parts = []
     for target in targets:
         part = frame[keys].copy()
         part["target"] = target
         part["y"] = frame[target]
+        for column in extra:
+            if column in frame:
+                part[column] = frame[column]
         parts.append(part)
     return pd.concat(parts, ignore_index=True)
 
@@ -256,11 +276,11 @@ def predict_fold(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SC
     pending = [job for job in list_jobs(root, [dataset], [repeat], scheme) if model_state(root, job) == "pending"]
     if not pending:
         return directory
-    targets = list(load_config(root)["datasets"][dataset]["targets"])
+    targets = [scenario_spec(root, dataset)["target"]] if scheme == CONTROLLED else list(load_config(root)["datasets"][dataset]["targets"])
     frame = held_back_frame(root, dataset, repeat, scheme)
     plans = {job.model: model_plan(root, job) for job in pending}
     common = {key: plans[pending[0].model][key] for key in ("dataset", "repeat", "format", "held_back_sha256", "processed_sha256")}
-    store.write_keys(root, scheme, dataset, repeat, keys_table(frame, targets), common)
+    store.write_keys(root, scheme, dataset, repeat, keys_table(frame, targets, GROUP_COLUMNS if scheme == CONTROLLED else ()), common)
 
     from importlib.metadata import PackageNotFoundError, version
 

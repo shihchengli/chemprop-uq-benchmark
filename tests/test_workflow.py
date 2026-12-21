@@ -106,3 +106,11 @@ def test_training_and_prediction_have_one_command_each(capsys):
     commands = capsys.readouterr().out.split("{")[1].split("}")[0].split(",")
     assert {"train", "predict", "results", "migrate-predictions", "metrics", "figures"} <= set(commands)
     assert not {"train-job", "predict-job", "fold"} & set(commands)  # they served the workflow only
+
+
+def test_the_controlled_experiments_are_analysed_only_on_request(copy):
+    plan = run(copy, "-n")
+    assert "controlled_metrics" not in plan.stdout + plan.stderr  # a copy without their predictions builds the rest
+    asked = run(copy, "-n", "controlled")
+    assert asked.returncode != 0 and "no predictions in the manifest" in asked.stdout + asked.stderr
+    assert "train" not in {line.split()[-1] for line in (asked.stdout + asked.stderr).splitlines() if line.startswith("rule ")}

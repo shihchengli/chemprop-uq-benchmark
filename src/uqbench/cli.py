@@ -87,6 +87,7 @@ def main(argv: list[str] | None = None) -> None:
     metrics_job.add_argument("repeat", type=int)
 
     commands.add_parser("metrics-tables", help="assemble the metric tables and summaries from the files of the repeats")
+    commands.add_parser("scenario-metrics", help="measures of the controlled experiments by group of molecules (scheme `controlled`)")
 
     figures = commands.add_parser("figures", help="draw the figures of the manuscript from the prediction files")
     figures.add_argument("names", nargs="*", help="figure names (default: all)")
@@ -172,6 +173,10 @@ def main(argv: list[str] | None = None) -> None:
         from .metrics import metrics_job
 
         sys.exit(0 if metrics_job(args.root, args.dataset, args.repeat, args.scheme) else 1)
+    elif args.command == "scenario-metrics":
+        from .scenario_metrics import scenario_metrics
+
+        sys.exit(0 if scenario_metrics(args.root) else 1)
     elif args.command == "metrics-tables":
         from .metrics import write_tables
 

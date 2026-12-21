@@ -47,6 +47,8 @@ from .clean import species_columns, verify_processed
 from .config import load_config
 from .download import sha256_of, verify
 from .reports import read_rows
+from .scenarios import SCHEME as CONTROLLED
+from .scenarios import fold_texts, load_scenarios, scenario_spec
 from .split import DEFAULT_SCHEME, load_split_parameters, scheme_reports_dir, split_report_dir, splits_dir
 
 TRAINING_CONFIG = Path("config") / "training.yaml"
@@ -154,7 +156,12 @@ def model_variants(training: dict, data_points: int | None = None) -> list[tuple
 def list_jobs(
     root: Path, datasets: list[str] | None = None, repeats: list[int] | None = None, scheme: str = DEFAULT_SCHEME
 ) -> list[Job]:
-    """Return every job of a scheme for the named datasets and repeats (default: all)."""
+    """Return every job of a scheme for the named datasets and repeats (default: all).
+
+    In the scheme ``controlled`` the datasets are the scenarios of ``config/scenarios.yaml``.
+    """
+    if scheme == CONTROLLED:
+        return scenario_jobs(root, datasets, repeats)
     if scheme not in load_split_parameters(root)["schemes"]:
         raise ValueError(f"unknown split scheme '{scheme}'")
     training = load_training(root)
@@ -171,6 +178,37 @@ def list_jobs(
         for repeat in (range(training["repeats"]) if repeats is None else repeats)
         for model, task, options in model_variants(training, points[dataset])
     ]
+
+
+def scenario_variants(root: Path, name: str) -> tuple[dict, list[tuple[str, str, dict]]]:
+    """Return the options common to the jobs of a scenario and its (model name, task, options)."""
+    settings, spec = load_scenarios(root)["training"], scenario_spec(root, name)
+    methods = load_training(root)["methods"]
+    chosen = {}
+    for method in spec["methods"]:
+        entry = dict(methods[method])
+        if "alphas" in entry:
+            entry |= {"alphas": settings["quantile_alphas"], "always": settings["quantile_alphas"]}
+        chosen[method] = entry
+    common = dict(settings.get("chemprop_options", {})) | {"epochs": settings["epochs"]}
+    return common, model_variants({"methods": chosen})
+
+
+def scenario_jobs(root: Path, names: list[str] | None = None, repeats: list[int] | None = None) -> list[Job]:
+    """Return the jobs of the controlled scenarios (all by default): one repeat, number 0."""
+    scenarios = list(load_scenarios(root)["scenarios"])
+    unknown = sorted(set(names or []) - set(scenarios))
+    if unknown:
+        raise ValueError(f"unknown scenarios: {', '.join(unknown)}")
+    if repeats is not None and 0 not in repeats:
+        return []
+    jobs = []
+    for name in names or scenarios:
+        common, variants = scenario_variants(root, name)
+        for model, task, options in variants:
+            pairs = tuple((key, str(value)) for key, value in (common | options).items())
+            jobs.append(Job(name, 0, model, task, pairs, CONTROLLED))
+    return jobs
 
 
 def dataset_sizes(root: Path) -> dict[str, int]:
@@ -200,22 +238,25 @@ def write_fold(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHE
     models of the repeat were trained on. If they are there, they are compared
     with what would be written and never replaced.
     """
-    recorded = read_rows(root, split_report_dir(scheme))
-    split_path = root / splits_dir(scheme) / f"{dataset}.csv"
-    verify(split_path, recorded[dataset]["sha256"])
-    fold = fold_frame(
-        pd.read_csv(verify_processed(root, dataset)),
-        pd.read_csv(split_path),
-        repeat,
-        load_split_parameters(root)["n_subsets"],
-    )
     path = root / fold_dir(scheme, dataset, repeat) / "fold.csv"
+    if scheme == CONTROLLED:
+        files = {path.with_name(name): text for name, text in fold_texts(root, dataset).items()}
+    else:
+        recorded = read_rows(root, split_report_dir(scheme))
+        split_path = root / splits_dir(scheme) / f"{dataset}.csv"
+        verify(split_path, recorded[dataset]["sha256"])
+        fold = fold_frame(
+            pd.read_csv(verify_processed(root, dataset)),
+            pd.read_csv(split_path),
+            repeat,
+            load_split_parameters(root)["n_subsets"],
+        )
+        held_back = sorted(set(pd.read_csv(split_path)["id"]) - set(fold["id"]))
+        files = {
+            path: fold.to_csv(index=False, lineterminator="\n"),
+            path.with_name("held_back.csv"): "id\n" + "".join(f"{name}\n" for name in held_back),
+        }
     path.parent.mkdir(parents=True, exist_ok=True)
-    held_back = sorted(set(pd.read_csv(split_path)["id"]) - set(fold["id"]))
-    files = {
-        path: fold.to_csv(index=False, lineterminator="\n"),
-        path.with_name("held_back.csv"): "id\n" + "".join(f"{name}\n" for name in held_back),
-    }
     for file, text in files.items():
         if file.exists() and file.read_text() != text:
             raise FoldError(f"{file.relative_to(root)} is not what the present data and partition give")
@@ -264,15 +305,18 @@ def job_plan(root: Path, job: Job) -> dict:
     from the same data, up to the randomness of the GPU.
     """
     fold = root / fold_dir(job.scheme, job.dataset, job.repeat) / "fold.csv"
-    spec = load_config(root)["datasets"][job.dataset]
-    features = species_columns(spec)
-    command = chemprop_command(job, fold, list(spec["targets"]), root / job.path, features)
+    if job.scheme == CONTROLLED:
+        targets, features = [scenario_spec(root, job.dataset)["target"]], []
+    else:
+        spec = load_config(root)["datasets"][job.dataset]
+        targets, features = list(spec["targets"]), species_columns(spec)
+    command = chemprop_command(job, fold, targets, root / job.path, features)
     return {
         "job": job.name,
         "task": job.task,
         "seed": job.seed,
         "options": dict(job.options),
-        "targets": list(spec["targets"]),
+        "targets": targets,
         "descriptors": features,  # extra input columns, in the order the model takes them
         "command": [str(Path(part).relative_to(root)) if part.startswith(str(root)) else part for part in command],
         "fold_sha256": sha256_of(fold),

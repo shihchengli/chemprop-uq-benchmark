@@ -153,3 +153,17 @@ def test_bundles_do_not_depend_on_who_packs_them_or_when(source, tmp_path):
     with tarfile.open(first) as bundle:
         for member in bundle:
             assert (member.uname, member.gname, member.uid, member.gid, member.mtime) == ("", "", 0, 0, 0)
+
+
+def test_the_controlled_scheme_is_in_the_bundles_only_when_it_has_predictions(source, tmp_path):
+    schemes = results.schemes_of(source)
+    assert "controlled" not in schemes
+    assert [path.name for path in results.pack(source, tmp_path / "before")] == [f"predictions-{scheme}.tar.gz" for scheme in schemes]
+
+    manifest = source / store.manifest_path("controlled")
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(",".join(store.MANIFEST_COLUMNS) + "\n")  # a manifest without a line
+    assert results.schemes_of(source) == schemes
+
+    pd.DataFrame([{"dataset": "s", "repeat": 0, "model": "mve", "rows": 1, "sha256": "0" * 64}]).to_csv(manifest, index=False)
+    assert results.schemes_of(source) == [*schemes, "controlled"]

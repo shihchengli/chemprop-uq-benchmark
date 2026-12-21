@@ -36,6 +36,7 @@ from uqbench import figures as figure_code
 from uqbench import store
 from uqbench.config import load_config, source_path
 from uqbench.metrics import ANALYSIS_CONFIG, FORMAT as METRICS_FORMAT
+from uqbench.scenarios import SCHEME as CONTROLLED
 from uqbench.split import load_split_parameters, scheme_parameters
 
 ROOT = Path(workflow.basedir)
@@ -286,3 +287,40 @@ rule figure:
     shell:
         "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 "
         "uqbench --scheme {wildcards.scheme} figures {wildcards.figure}"
+
+
+# The controlled experiments (config/scenarios.yaml, src/uqbench/scenarios.py)
+# are analysed like a scheme of their own, but only on request (`snakemake
+# controlled`): a copy without their predictions still builds the rest.
+CONTROLLED_FILES = [
+    str(store.model_file(CONTROLLED, row.dataset, int(row.repeat), row.model))
+    for row in store.read_manifest(ROOT, CONTROLLED).itertuples()
+]
+
+
+def controlled_predictions(wildcards):
+    """The prediction files of the controlled experiments. They are not made here: stop if one is missing."""
+    missing = [path for path in CONTROLLED_FILES if not (ROOT / path).exists()]
+    if not CONTROLLED_FILES or missing:
+        what = f"{missing[0]} is not here" if missing else f"{CONTROLLED}: no predictions in the manifest"
+        raise WorkflowError(f"{what}. {store.HOW_TO_GET}")
+    return CONTROLLED_FILES
+
+
+rule controlled:
+    """The measures of the controlled experiments, by group of molecules."""
+    input:
+        "results/controlled/metrics_groups.csv",
+
+
+rule controlled_metrics:
+    """Calibrate and measure the models of every scenario, by group of molecules."""
+    input:
+        predictions=controlled_predictions,
+        manifest="data/reports/controlled/prediction_manifest.csv",
+        analysis=ANALYSIS,
+        scenarios="config/scenarios.yaml",
+    output:
+        "results/controlled/metrics_groups.csv",
+    shell:
+        "uqbench scenario-metrics"
