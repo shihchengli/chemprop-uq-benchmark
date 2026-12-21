@@ -119,7 +119,7 @@ from .metrics import (
     results_dir,
 )
 from .split import DEFAULT_SCHEME
-from .train import load_training
+from .train import dataset_sizes, load_training
 
 FIGURES_DIR = Path("figures")
 # Raise this number when the figures change, so that the workflow (Snakefile)
@@ -153,6 +153,18 @@ GROUPS = {
         ("rPPB", "rppb", None),
     ],
     "qm9_co_training": [(target, "qm9", target) for target in QM9_TARGETS],
+    # Six datasets that show the range of sizes and of behaviors, from the largest to the smallest. In the confidence curves:
+    # Enamine (dropout and ensembles flat, the others falling), Solubility (all falling steeply), Lipo (MVE and QR rising),
+    # Clearance (all flat). In the calibration curves: evidential models extremely underconfident (LD50, Clearance) or
+    # close to the diagonal (FreeSolv, the smallest).
+    "selected": [
+        ("Enamine", "enamine", None),
+        ("LD50", "ld50", None),
+        ("Lipo", "lipo", None),
+        ("Solubility", "solubility", None),
+        ("Clearance", "clearance", None),
+        ("FreeSolv", "freesolv", None),
+    ],
 }
 BAR_GROUPS = {
     "1": [*GROUPS["lower-N"], ("QM9", "qm9_dipole", None), GROUPS["higher-N"][1], *GROUPS["tdc"]],
@@ -244,7 +256,24 @@ class Forest:
     rmse_scale: bool = False  # a column with the RMSE that 1.0 of the normalized RMSE stands for
 
 
-FIGURES: dict[str, Curves | Coverage | Bars | Forest | str] = {
+# The methods of the figures of the selected datasets: those without calibration. CQR is analyzed apart, in the text.
+SELECTED_METHODS = tuple(label for label in BENCHMARK if label != "CQR")
+
+
+@dataclass(frozen=True)
+class Selected:
+    """Confidence curves (``rmse``) or calibration curves (``cal``) of the selected datasets, in a grid of three columns.
+
+    Drawn in the style of the forest plots, for the main text.
+    """
+
+    kind: str
+    size: tuple[float, float]  # inches; 7.0 wide: a two-column page
+    group: str = "selected"
+    columns: int = 3
+
+
+FIGURES: dict[str, Curves | Coverage | Bars | Forest | Selected | str] = {
     "rmse_lower-N": Curves("rmse", "lower-N", columns=2),
     "cal_lower-N": Curves("cal", "lower-N", columns=2),
     "rmse_lower-N_conformal": Curves("rmse", "lower-N", levels=True, columns=2),
@@ -279,13 +308,15 @@ FIGURES: dict[str, Curves | Coverage | Bars | Forest | str] = {
     "coverage_tdc": Coverage("tdc"),
     "coverage_adme": Coverage("adme", columns=3),
     "coverage_qm9_co_training": Coverage("qm9_co_training"),
+    "rmse_selected": Selected("rmse", size=(7.0, 4.5)),
+    "cal_selected": Selected("cal", size=(7.0, 5.1)),  # taller, for square panels
 }
 
 
 def figure_datasets(name: str) -> list[str]:
     """The datasets a figure is drawn from."""
     figure = FIGURES[name]
-    if isinstance(figure, (Curves, Coverage)):
+    if isinstance(figure, (Curves, Coverage, Selected)):
         panels = GROUPS[figure.group]
     elif isinstance(figure, Bars):
         panels = BAR_GROUPS[figure.group]
@@ -306,6 +337,8 @@ def metric_table(name: str) -> str | None:
     figure = FIGURES[name]
     if isinstance(figure, (Bars, Forest)):
         return "sigma"
+    if isinstance(figure, Selected):
+        return "interval" if figure.kind == "cal" else None  # QR at its trained levels; else the predictions
     return "interval" if isinstance(figure, Coverage) or (isinstance(figure, Curves) and figure.qr_levels) else None
 
 
@@ -992,6 +1025,63 @@ def coverage_figure(root: Path, name: str, scheme: str) -> list[Path]:
     return save(fig, root, name, pd.concat(numbers, ignore_index=True), scheme)
 
 
+def selected_figure(root: Path, name: str, scheme: str) -> list[Path]:
+    """Draw the confidence curves or the calibration curves of the selected datasets.
+
+    The methods are those without calibration. QR is ranked by the width of its interval in the confidence
+    curves (the same ranking as CQR), and drawn from its models at the levels they were trained at in the
+    calibration curves, as in the other figures.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    figure = FIGURES[name]
+    panels = GROUPS[figure.group]
+    sizes = dataset_sizes(root)
+    labels = SELECTED_METHODS
+    continuous = tuple(label for label in labels if label != "QR")
+    sigma_alpha = load_analysis(root)["sigma_alpha"]
+    coverage = coverage_values(root, figure.group, scheme) if figure.kind == "cal" else None
+    numbers = []
+    with plt.rc_context():  # the style ends with the figure
+        matplotlib.rcdefaults()
+        plt.rcParams.update(FOREST_STYLE)
+        rows = int(np.ceil(len(panels) / figure.columns))
+        fig, axes = plt.subplots(rows, figure.columns, figsize=figure.size, sharex=True, sharey=figure.kind == "cal", squeeze=False)
+        for position, (ax, (title, dataset, target)) in enumerate(zip(axes.ravel(), panels)):
+            if figure.kind == "rmse":
+                curves = panel_curves(root, "rmse", dataset, target, labels, {"QR": sigma_alpha}, scheme)
+            else:
+                curves = panel_curves(root, "cal", dataset, target, continuous, {}, scheme)
+                trained, curves["QR"] = trained_level_curve(coverage, title, "QR")
+                ax.plot([0, 1], [0, 1], color="0.45", linestyle=":", linewidth=1.0, zorder=1)
+            for label in labels:
+                x = CUTOFFS if figure.kind == "rmse" else trained if label == "QR" else LEVELS
+                style = {"linestyle": "--", "marker": "o", "markersize": 2.6} if figure.kind == "cal" and label == "QR" else {}
+                mean, half_width = mean_and_interval(curves[label])
+                ax.plot(x, mean, color=FOREST_COLORS[label], linewidth=1.3, label=label, **style)
+                ax.fill_between(x, np.clip(mean - half_width, 0, None), mean + half_width, color=FOREST_COLORS[label], alpha=0.18, linewidth=0)
+                numbers.append(pd.DataFrame({"panel": title, "method": label, "x": x, "mean": mean, "half_width": half_width}))
+            ax.set_title(f"({'abcdefghi'[position]}) {title} ({sizes[dataset]:,})", loc="left", fontweight="bold")
+            if figure.kind == "cal":
+                ax.set_xlim(0, 1)
+                ax.set_ylim(0, 1)
+                ax.set_aspect("equal")
+            else:
+                ax.set_xlim(0, CUTOFFS[-1])
+        for ax in axes[-1]:
+            ax.set_xlabel("Confidence percentile" if figure.kind == "rmse" else "Expected cumulative probability")
+        for ax in axes[:, 0]:
+            ax.set_ylabel("RMSE" if figure.kind == "rmse" else "Observed cumulative probability")
+        handles, names = axes[0][0].get_legend_handles_labels()
+        if figure.kind == "rmse":  # the coverage of the interval that ranks the molecules, as in the forest plots
+            names = [f"{label} ({100 * (1 - sigma_alpha):.4g}%)" if label == "QR" else label for label in names]
+        fig.legend(handles, names, loc="outside lower center", ncol=len(labels), handlelength=1.8, markerscale=1.5)
+        return save(fig, root, name, pd.concat(numbers, ignore_index=True), scheme)
+
+
 def draw_figure(root: Path, name: str, scheme: str = DEFAULT_SCHEME) -> list[Path]:
     """Draw one figure of a scheme. Return the files written."""
     figure = FIGURES[name]
@@ -1003,6 +1093,8 @@ def draw_figure(root: Path, name: str, scheme: str = DEFAULT_SCHEME) -> list[Pat
         return bars_figure(root, name, scheme)
     if isinstance(figure, Forest):
         return forest_figure(root, name, scheme)
+    if isinstance(figure, Selected):
+        return selected_figure(root, name, scheme)
     return distribution_figure(root, name, scheme)
 
 

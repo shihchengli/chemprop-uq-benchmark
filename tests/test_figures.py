@@ -479,3 +479,84 @@ def test_the_forest_plot_of_the_calibration_measures(tmp_path, monkeypatch):
     assert [to_hex(markers[label].get_color()) for label in SEVEN[:5]] == ["#0072b2", "#d55e00", "#009e73", "#56b4e9", "#e69f00"]
     assert set(numbers["measure"]) == {"auce", "ence", "nll"} and set(numbers["method"]) == set(LANES)
     assert len(numbers) == 3 * 16 * 7
+
+
+# --- the curves of six selected datasets, for the main text ----------------------------------------
+
+SELECTED = ("enamine", "ld50", "lipo", "solubility", "clearance", "freesolv")
+RAW_METHODS = ("Dropout", "Ensemble", "MVE", "Evidential", "QR")
+
+
+def test_the_selected_figures_are_the_raw_methods_on_six_datasets_from_the_largest_to_the_smallest():
+    assert [dataset for _, dataset, _ in figures.GROUPS["selected"]] == list(SELECTED)
+    assert [figures.SIZE_ORDER.index(dataset) for dataset in SELECTED] == sorted(figures.SIZE_ORDER.index(dataset) for dataset in SELECTED)
+    assert figures.SELECTED_METHODS == RAW_METHODS  # CQR is analyzed apart, in the text
+    for name in ("rmse_selected", "cal_selected"):
+        assert figures.figure_datasets(name) == list(SELECTED) and figures.reads_predictions(name)
+    assert figures.metric_table("rmse_selected") is None  # QR is ranked by its interval width, from the predictions
+    assert figures.metric_table("cal_selected") == "interval"  # QR at the levels its models were trained at
+
+
+def drawn_selected(monkeypatch, name):
+    """Draw a selected figure from made-up curves. Return the figure, its numbers and the requests for curves."""
+    requests, saved = [], []
+
+    def curves(root, kind, dataset, target, labels, levels, scheme):
+        requests.append((kind, dataset, tuple(labels), dict(levels)))
+        points = len(figures.CUTOFFS if kind == "rmse" else figures.LEVELS)
+        base = np.linspace(1.0, 0.2, points) if kind == "rmse" else np.linspace(0.0, 1.0, points)
+        return {label: base + 0.01 * np.arange(3)[:, None] + 0.02 * position for position, label in enumerate(labels)}
+
+    def coverage(root, group, scheme, methods=None):
+        rows = [(title, "QR", 1 - nominal, nominal, repeat, nominal - 0.05 + 0.01 * repeat) for title, _, _ in figures.GROUPS[group] for nominal in (0.2, 0.5, 0.9) for repeat in range(3)]
+        return pd.DataFrame(rows, columns=["panel", "method", "alpha", "nominal", "repeat", "coverage"])
+
+    monkeypatch.setattr(figures, "panel_curves", curves)
+    monkeypatch.setattr(figures, "coverage_values", coverage)
+    monkeypatch.setattr(figures, "dataset_sizes", lambda root: {"enamine": 49699, "ld50": 7342, "lipo": 4200, "solubility": 2173, "clearance": 1245, "freesolv": 642})
+    monkeypatch.setattr(figures, "load_analysis", lambda root: {"sigma_alpha": 0.3173})
+    monkeypatch.setattr(figures, "save", lambda fig, root, name, numbers, scheme: saved.append((fig, numbers)) or [])
+    figures.use_original_style()
+    import matplotlib
+
+    before = dict(matplotlib.rcParams)
+    figures.draw_figure(Path("."), name, "cluster")
+    assert dict(matplotlib.rcParams) == before  # the style of these figures is not left for the next one
+    return *saved[0], requests
+
+
+def test_the_confidence_curves_of_the_selected_datasets_rank_qr_by_its_interval_width(monkeypatch):
+    fig, numbers, requests = drawn_selected(monkeypatch, "rmse_selected")
+    assert [request[1] for request in requests] == list(SELECTED)
+    assert all(kind == "rmse" and labels == RAW_METHODS and levels == {"QR": 0.3173} for kind, _, labels, levels in requests)
+    assert fig.get_size_inches().tolist() == [7.0, 4.5]
+    assert fig.axes[0].get_subplotspec().get_gridspec().get_geometry() == (2, 3)
+    assert [ax.get_title(loc="left") for ax in fig.axes] == ["(a) Enamine (49,699)", "(b) LD50 (7,342)", "(c) Lipo (4,200)", "(d) Solubility (2,173)", "(e) Clearance (1,245)", "(f) FreeSolv (642)"]
+    assert set(numbers["method"]) == set(RAW_METHODS) and set(numbers["panel"]) == {"Enamine", "LD50", "Lipo", "Solubility", "Clearance", "FreeSolv"}
+    assert list(numbers.columns) == ["panel", "method", "x", "mean", "half_width"]  # as in the other figures of curves
+    assert len(numbers) == 6 * 5 * len(figures.CUTOFFS)
+    assert [ax.get_xlabel() for ax in fig.axes] == ["", "", "", *["Confidence percentile"] * 3]  # under the last row only
+    assert [ax.get_ylabel() for ax in fig.axes] == ["RMSE", "", "", "RMSE", "", ""]  # beside the first column only
+
+
+def test_the_calibration_curve_of_qr_is_made_of_its_trained_levels(monkeypatch):
+    fig, numbers, requests = drawn_selected(monkeypatch, "cal_selected")
+    assert all(kind == "cal" and "QR" not in labels and levels == {} for kind, _, labels, levels in requests)
+    qr = numbers[(numbers["method"] == "QR") & (numbers["panel"] == "LD50")]
+    assert qr["x"].tolist() == pytest.approx([0, 0.2, 0.5, 0.9, 1])
+    assert qr["mean"].tolist()[0] == 0 and qr["mean"].tolist()[-1] == 1  # anchored at the corners
+    assert len(numbers[(numbers["method"] == "MVE") & (numbers["panel"] == "LD50")]) == len(figures.LEVELS)
+    assert fig.get_size_inches().tolist() == [7.0, 5.1]
+    assert all(ax.get_aspect() == 1 for ax in fig.axes)  # square panels, the diagonal is at 45 degrees
+
+
+def test_the_legend_of_the_confidence_curves_gives_the_nominal_coverage_of_qr_as_in_the_forest_plots(monkeypatch):
+    fig, numbers, _ = drawn_selected(monkeypatch, "rmse_selected")
+    legend = [text.get_text() for text in fig.legends[0].get_texts()]
+    assert legend == ["Dropout", "Ensemble", "MVE", "Evidential", "QR (68.27%)"]
+    assert set(numbers["method"]) == set(RAW_METHODS)  # the numbers keep the names of the methods
+
+
+def test_the_legend_of_the_calibration_curves_has_no_single_level_for_qr(monkeypatch):
+    fig, _, _ = drawn_selected(monkeypatch, "cal_selected")
+    assert [text.get_text() for text in fig.legends[0].get_texts()][-1] == "QR"  # its curve spans the levels its models were trained at
