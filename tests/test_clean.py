@@ -231,3 +231,26 @@ def test_structure_file_and_labels_of_different_lengths_are_refused(tmp_path):
     spec = structure_archive(tmp_path / "set.tar.gz", ["CCO", "CC"], [1.0, 2.0, 3.0])
     with pytest.raises(ValueError, match="2 records.*3 labels"):
         read_source(tmp_path / "set.tar.gz", spec)
+
+
+def test_targets_can_be_transformed_after_the_merge():
+    """A target can be kept per atom (hydrogens included) or as its base-10 logarithm."""
+    raw = pd.DataFrame({"SMILES": ["C", "CCO", "OCC", "c1ccccc1"], "value": [10.0, 90.0, 270.0, 1200.0]})
+    plain, _ = clean_frame(raw, SPEC)
+    per_atom, counts = clean_frame(raw, {**SPEC, "transforms": {"y": "per_atom"}})
+    logarithm, _ = clean_frame(raw, {**SPEC, "transforms": {"y": "log10"}})
+    assert per_atom[["id", "smiles"]].equals(plain[["id", "smiles"]]) and counts["data_points"] == 3
+    by_smiles = lambda frame: frame.set_index("smiles")["y"].to_dict()
+    # methane has 5 atoms, ethanol 9 and benzene 12; the two ethanol rows are merged (median 180) first
+    assert by_smiles(per_atom) == {"C": 2.0, "CCO": 20.0, "c1ccccc1": 100.0}
+    assert by_smiles(logarithm) == pytest.approx({"C": 1.0, "CCO": 2.2552725051, "c1ccccc1": 3.0791812460})
+
+
+def test_a_transformation_that_cannot_be_applied_is_an_error():
+    raw = pd.DataFrame({"SMILES": ["C", "CCO"], "value": [0.0, 90.0]})
+    with pytest.raises(ValueError, match="log10.*positive"):
+        clean_frame(raw, {**SPEC, "transforms": {"y": "log10"}})
+    with pytest.raises(ValueError, match="square"):
+        clean_frame(raw, {**SPEC, "transforms": {"y": "square"}})
+    with pytest.raises(ValueError, match="another"):  # a mistyped target must not pass unnoticed
+        clean_frame(raw, {**SPEC, "transforms": {"another": "log10"}})

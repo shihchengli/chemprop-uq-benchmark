@@ -8,7 +8,10 @@ Every dataset goes through the same steps:
    (stereochemistry kept). Rows that cannot be parsed, or that have no heavy
    atom, are dropped.
 4. Merge repeated molecules, taking the median of each target.
-5. Give each molecule an id derived from its canonical SMILES and sort by it,
+5. Transform the targets the configuration says to (``transforms``): divide by
+   the number of atoms of the molecule, hydrogens included (``per_atom``), or
+   take the base-10 logarithm (``log10``).
+6. Give each molecule an id derived from its canonical SMILES and sort by it,
    so the output does not depend on the order of the raw file.
 
 Two entries are the same molecule only if their canonical SMILES are identical.
@@ -103,6 +106,34 @@ def species_columns(spec: dict) -> list[str]:
     return [f"species_{name}" for name in dict.fromkeys(spec["species"]["values"].values())]
 
 
+def atom_counts(smiles) -> np.ndarray:
+    """The number of atoms of every molecule, hydrogens included."""
+    return np.array([Chem.AddHs(Chem.MolFromSmiles(text)).GetNumAtoms() for text in smiles])
+
+
+def transformed(frame: pd.DataFrame, transforms: dict, targets: list[str]) -> pd.DataFrame:
+    """Return the merged table with the targets named in ``transforms`` replaced by their transformed values.
+
+    ``per_atom`` divides the target by the number of atoms of the molecule,
+    hydrogens included; ``log10`` takes its base-10 logarithm. The models, the
+    predictions and every result of such a target are in the transformed units.
+    """
+    unknown = sorted(set(transforms) - set(targets))
+    if unknown:
+        raise ValueError(f"transforms names targets that the dataset does not have: {', '.join(unknown)}")
+    for target, kind in transforms.items():
+        if kind == "per_atom":
+            values = frame[target] / atom_counts(frame["smiles"])
+        elif kind == "log10":
+            if not (frame[target].dropna() > 0).all():
+                raise ValueError(f"log10 of {target}: every value must be positive")
+            values = np.log10(frame[target])
+        else:
+            raise ValueError(f"unknown transformation '{kind}' of {target}")
+        frame = frame.assign(**{target: values})
+    return frame
+
+
 def clean_frame(raw: pd.DataFrame, spec: dict) -> tuple[pd.DataFrame, dict]:
     """Clean one raw table. Return the cleaned table and the counts for the report."""
     targets = list(spec["targets"])
@@ -146,6 +177,7 @@ def clean_frame(raw: pd.DataFrame, spec: dict) -> tuple[pd.DataFrame, dict]:
         single[extra] = single[extra].astype(str).where(single[extra].notna(), "")
     merged = frame[repeated].groupby(keys, as_index=False).agg(aggregation)
     frame = pd.concat([single, merged[single.columns].astype(single.dtypes)]) if len(merged) else single
+    frame = transformed(frame, spec.get("transforms", {}), targets)
     counts["data_points"] = len(frame)
     molecules = frame.drop_duplicates("smiles")
     counts["molecules"] = len(molecules)

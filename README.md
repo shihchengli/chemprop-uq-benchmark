@@ -185,6 +185,15 @@ Three datasets differ from the files commonly redistributed:
   mistakes of the program that assigned the bonds. This leaves 6,257
   molecules.
 
+Two targets are transformed in the cleanup (`transforms` in
+`config/datasets.yaml`), and their models, predictions and results are in the
+transformed units. The QM7 target is the atomization energy divided by the
+number of atoms of the molecule, hydrogens included (kcal/mol per atom): the
+energy itself grows by about 200 kcal/mol per heavy atom, which leaves the few
+molecules with fewer than seven heavy atoms far from the others. The Clearance
+target is the base-10 logarithm of the clearance, whose values span the limits
+of the assay (3 to 150 µL/min/10⁶ cells) and are strongly skewed.
+
 ### ChEMBL extract
 
 The Clearance source is an extract of ChEMBL release 37 (both assays) kept in

@@ -91,6 +91,9 @@ sources:
 # the rows where a column equals a value (`equals`), is empty (`is_null`) or is
 # above a value (`greater_than`).
 # Repeated molecules are always merged by the median of each target.
+# Optional `transforms` (target: `per_atom` or `log10`) replace a target, after
+# the merge, by its value per atom (hydrogens included) or by its base-10
+# logarithm; everything downstream is then in the transformed units.
 # Optional `extra_columns` (same mapping form as `targets`) are carried along
 # unchanged; if merged molecules disagree, their values are joined with ";".
 # Further options are explained where they are used (enthalpy_noise).
@@ -115,7 +118,14 @@ datasets:
     source: qm7
     structures: {sdf: ./gdb7_v2.sdf, labels: ./gdb7_v2.sdf.csv}
     smiles: smiles
-    targets: {u0_atom: u0_atom}
+    # The atomization energy grows by about 200 kcal/mol per heavy atom, which
+    # leaves the few molecules with fewer than seven heavy atoms far from the
+    # others: trained on the energy itself, the evidential models did not fit
+    # them (test RMSE near 120 kcal/mol; 5 to 8 when trained per atom). The
+    # target is therefore the energy per atom (hydrogens included), in
+    # kcal/mol per atom, and so are all results.
+    targets: {u0_atom_per_atom: u0_atom}
+    transforms: {u0_atom_per_atom: per_atom}
   qm9:
     source: qm9
     smiles: smiles
@@ -178,7 +188,11 @@ datasets:
   clearance:
     source: chembl_clearance
     smiles: canonical_smiles
-    targets: {clearance: standard_value}
+    # The values span 3 to 150 uL/min/10^6 cells (the limits of the assay) and
+    # are strongly skewed; the target is their base-10 logarithm, as in the
+    # other clearance datasets (HLM, RLM).
+    targets: {log_clearance: standard_value}
+    transforms: {log_clearance: log10}
     extra_columns:
       chembl_id: molecule_chembl_id  # ChEMBL asks that its ids be preserved
       censored: standard_relation
