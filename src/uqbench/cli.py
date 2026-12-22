@@ -98,6 +98,10 @@ def main(argv: list[str] | None = None) -> None:
     table.add_argument("manuscript", type=Path, help="LaTeX file that contains the table")
     table.add_argument("--write", action="store_true", help="modify the file (default: only show the changes)")
 
+    scenario_tables = commands.add_parser("scenario-tables", help="update the systematic-noise tables of the manuscript from the measures of the controlled experiments")
+    scenario_tables.add_argument("manuscript", type=Path, help="LaTeX file that contains the tables")
+    scenario_tables.add_argument("--write", action="store_true", help="modify the file (default: only show the changes)")
+
     check = commands.add_parser(
         "verify-chembl", help="check the ChEMBL extracts kept in the repository against ChEMBL itself"
     )
@@ -195,6 +199,10 @@ def main(argv: list[str] | None = None) -> None:
         from .table import update_manuscript
 
         update_manuscript(args.root, args.manuscript, args.write)
+    elif args.command == "scenario-tables":
+        from .scenario_tables import update_manuscript as update_noise_tables
+
+        update_noise_tables(args.root, args.manuscript, args.write)
     elif args.command == "verify-chembl":
         sys.exit(verify_chembl(args.root, args.from_dump))
 

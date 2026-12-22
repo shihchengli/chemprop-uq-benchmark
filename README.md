@@ -470,6 +470,21 @@ uv run snakemake controlled        # results/controlled/metrics_groups.csv and f
 
 The scenarios are trained with the architecture of the study the manuscript reports (hidden size 1,000, one hidden layer of 1,000 in the feed-forward network, depth 4, batch size 50, 50 epochs). Their predictions are stored with `subset` 0 for a calibration and 1 for a test molecule and with the columns the analysis groups by (`in_domain`, `heavy_atoms`, `has_nitrogen`, `high_noise`, `y_clean`). `results/controlled/metrics_groups.csv` has, for every scenario, method (CMVE and CQR are the conformalized MVE and quantile models) and group of molecules, the errors, the mean standard deviation, the coverage and the conformal correction Delta. The `h298` of QM9 is the total enthalpy in Hartree, as in the study; the noise levels and the threshold are in the same unit. Predictions of this scheme are bundled by `uqbench results pack` once its manifest lists them.
 
+## Systematic-noise tables of the manuscript
+
+```bash
+uv run uqbench scenario-tables path/to/main.tex           # show what would change
+uv run uqbench scenario-tables path/to/main.tex --write   # update the file
+```
+
+`scenario-tables` writes the two tables of predicted uncertainty under systematic noise (labels
+`tab:systematic_noise_violet` and `tab:systematic_noise_orange`) from
+`results/controlled/metrics_groups.csv`, which `uqbench scenario-metrics` writes. Each table gives, for the molecules
+with the larger and with the smaller noise of a scenario, the mean standard deviation that each method predicts (two
+decimals), in the sequence of the manuscript: Ensemble, Dropout, Evidential, MVE, QR, CMVE, CQR. Only the tabular
+environment is written again, not the caption or anything else. A table whose scenario has no predictions yet is left as
+it is, and molecules without a usable standard deviation (a conformalized interval that shrank to nothing) are reported.
+
 ## Dataset table of the manuscript
 
 ```bash
