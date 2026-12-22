@@ -112,5 +112,6 @@ def test_the_controlled_experiments_are_analysed_only_on_request(copy):
     plan = run(copy, "-n")
     assert "controlled_metrics" not in plan.stdout + plan.stderr  # a copy without their predictions builds the rest
     asked = run(copy, "-n", "controlled")
-    assert asked.returncode != 0 and "no predictions in the manifest" in asked.stdout + asked.stderr
+    said = asked.stdout + asked.stderr  # the manifests are in a copy, the prediction files are not
+    assert asked.returncode != 0 and "predictions/controlled/" in said and "is not here" in said and "uqbench results pull" in said
     assert "train" not in {line.split()[-1] for line in (asked.stdout + asked.stderr).splitlines() if line.startswith("rule ")}
