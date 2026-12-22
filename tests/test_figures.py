@@ -657,3 +657,8 @@ def test_the_panels_of_the_selected_figures_are_boxed_as_in_the_original_figures
         for ax in fig.axes:
             assert all(spine.get_visible() for spine in ax.spines.values())  # the forest plots are open; these are not
 
+
+def test_the_axes_of_the_calibration_curves_are_named_as_the_coverage_they_show(monkeypatch):
+    fig, _, _ = drawn_selected(monkeypatch, "cal_selected")  # the fraction inside a central interval, as in the residual figure
+    assert [ax.get_xlabel() for ax in fig.axes] == ["", "", "", *["Nominal coverage"] * 3]
+    assert [ax.get_ylabel() for ax in fig.axes] == ["Observed coverage", "", "", "Observed coverage", "", ""]

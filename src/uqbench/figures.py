@@ -1082,9 +1082,9 @@ def selected_figure(root: Path, name: str, scheme: str) -> list[Path]:
             else:
                 ax.set_xlim(0, CUTOFFS[-1])
         for ax in axes[-1]:
-            ax.set_xlabel("Confidence percentile" if figure.kind == "rmse" else "Expected cumulative probability")
+            ax.set_xlabel("Confidence percentile" if figure.kind == "rmse" else "Nominal coverage")
         for ax in axes[:, 0]:
-            ax.set_ylabel("RMSE" if figure.kind == "rmse" else "Observed cumulative probability")
+            ax.set_ylabel("RMSE" if figure.kind == "rmse" else "Observed coverage")
         handles, names = axes[0][0].get_legend_handles_labels()
         if figure.kind == "rmse":  # the coverage of the interval that ranks the molecules, as in the forest plots
             names = [f"{label} ({100 * (1 - sigma_alpha):.4g}%)" if label == "QR" else label for label in names]
