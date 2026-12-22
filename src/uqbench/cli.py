@@ -96,7 +96,7 @@ def main(argv: list[str] | None = None) -> None:
     scenario_figures = commands.add_parser("scenario-figures", help="draw the figures of the controlled experiments")
     scenario_figures.add_argument("names", nargs="*", help="figure names (default: all)")
     screening = commands.add_parser("screening-figures", help="draw the antibiotic screening figure (Figure 9), calibrated on the held-out set or the validation set")
-    screening.add_argument("names", nargs="*", help="figure names: stokes, stokes-validation (default: both)")
+    screening.add_argument("names", nargs="*", help="figure names: stokes, stokes-validation, stokes-unrelated (default: all)")
     commands.add_parser("scenario-metrics", help="measures of the controlled experiments by group of molecules (scheme `controlled`)")
 
     figures = commands.add_parser("figures", help="draw the figures of the manuscript from the prediction files")

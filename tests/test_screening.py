@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 from scipy.stats import norm, t
 
-from uqbench import cli, screening, store
+from uqbench import clean, cli, screening, store
 
 ALPHA = 0.3173
 Z = norm.ppf(1 - ALPHA / 2)  # the standard deviations of the central interval of probability 1 - ALPHA
@@ -49,10 +49,11 @@ def test_a_molecule_without_an_uncertainty_is_the_least_confident_one():
     assert curve[0] == pytest.approx(0.9) and curve[-1] == pytest.approx(1.0)
 
 
-def parts(n_held=50, n_first=15, n_validation=20, n_discovery=60, seed=0, inverted=True):
+def parts(n_held=50, n_first=15, n_validation=20, n_discovery=60, seed=0, inverted=True, levels=(ALPHA,)):
     """Held-back (subsets 4 and 5, of ``n_first`` and the other molecules), validation (subset 6) and discovery
     (subset -1) predictions of one repeat. With ``inverted``, every fifth quantile pair has the lower bound above the
-    upper one, as the quantile models of Chemprop give at times."""
+    upper one, as the quantile models of Chemprop give at times. The quantile models have the ``levels`` (alpha), the
+    interval of each wider than that of ALPHA in proportion to the normal quantile."""
     rng = np.random.default_rng(seed)
 
     def frame(n, label, subset):
@@ -76,8 +77,8 @@ def parts(n_held=50, n_first=15, n_validation=20, n_discovery=60, seed=0, invert
                 "evidential_v": np.full(n, 2.0),
                 "evidential_alpha": np.full(n, 3.0),
                 "evidential_beta": np.full(n, 0.02),
-                f"quantile_{ALPHA}_lower": truth - sign * half,
-                f"quantile_{ALPHA}_upper": truth + sign * half,
+                **{f"quantile_{a}_lower": truth - sign * half * norm.ppf(1 - a / 2) / Z for a in levels},
+                **{f"quantile_{a}_upper": truth + sign * half * norm.ppf(1 - a / 2) / Z for a in levels},
             }
         )
 
@@ -150,12 +151,12 @@ def test_the_calibration_sets_are_the_first_held_back_subset_and_the_validation_
         screening.calibration_rows(held, validation, "test")
 
 
-def write_store(root, repeats=3, inverted=True, models=None):
+def write_store(root, repeats=3, inverted=True, models=None, levels=(ALPHA,)):
     """A store of repeats of a dataset with the three parts of the predictions."""
     entries = []
     for repeat in range(repeats):
-        held, validation, discovery = parts(seed=repeat, inverted=inverted)
-        names = models or ["ensemble_0", "ensemble_1", "ensemble_2", "dropout", "mve", "evidential", f"quantile_{ALPHA}"]
+        held, validation, discovery = parts(seed=repeat, inverted=inverted, levels=levels)
+        names = models or ["ensemble_0", "ensemble_1", "ensemble_2", "dropout", "mve", "evidential", *[f"quantile_{a}" for a in levels]]
         for part, frame in (("", held), ("validation", validation), ("discovery", discovery)):
             keys = frame[["id", "subset", "target", "y"]].astype(str)
             store.write_keys(root, "random", "stokes", repeat, keys, {}, part)
@@ -170,7 +171,7 @@ def test_the_curves_of_a_dataset_have_a_row_for_each_repeat(tmp_path):
     write_store(tmp_path)
     for calibration in screening.CALIBRATIONS:
         curves = screening.screening_curves(tmp_path, "stokes", "random", calibration, ALPHA)
-        assert set(curves) == {"rmse", "calibration", "hit_rate", "baseline"}
+        assert set(curves) == {"rmse", "calibration", "hit_rate", "baseline", "levels"}
         assert set(curves["rmse"]) == set(screening.LABELS)
         assert curves["rmse"]["CQR"].shape == (3, len(screening.CUTOFFS))
         assert curves["calibration"]["MVE"].shape == (3, len(screening.LEVELS))
@@ -267,3 +268,162 @@ def test_the_command_draws_the_figures_and_says_why_it_cannot_in_a_scheme_withou
     with pytest.raises(SystemExit) as refused:
         cli.main(["--root", str(tmp_path), "screening-figures"])  # the default scheme has no stokes
     assert refused.value.code == 1 and "--scheme random" in capsys.readouterr().out
+
+
+def test_molecules_with_the_same_parent_compound_are_found_whatever_their_salt_or_stereoisomer():
+    training = ["CC(=O)Oc1ccccc1C(=O)O", "C[C@H](N)C(=O)O", "CCCCCCN.Cl", "CCCCCCCCN"]
+    found = screening.shares_parent(training, ["CCCCCCCCN.Cl", "C[C@@H](N)C(=O)O", "CCCCO.Cl", "CCO", "C[C@H](N)C(=O)O", "CC(=O)Oc1ccccc1C(=O)O.[Na+]"])
+    # a salt of a training molecule, its other stereoisomer, a molecule that only shares the counterion, an unrelated one, the same molecule, and a sodium adduct
+    assert found.tolist() == [True, True, False, False, True, True]
+
+
+def test_the_parent_of_a_molecule_is_its_largest_fragment():
+    assert screening.shares_parent(["CCCCCCN.Cl"], ["CCCCCCN", "Cl"]).tolist() == [True, False]
+
+
+def test_the_curves_leave_out_the_discovery_molecules_that_are_not_kept(tmp_path):
+    write_store(tmp_path)
+    keep = np.arange(60) % 12 != 0  # 55 of the 60 molecules
+    curves = screening.screening_curves(tmp_path, "stokes", "random", "heldout", ALPHA, keep=keep)
+    everything = screening.screening_curves(tmp_path, "stokes", "random", "heldout", ALPHA)
+    for repeat in range(3):
+        discovery = parts(seed=repeat)[2][keep]
+        error = np.abs(discovery["dropout_mean"] - discovery["y"]).to_numpy()
+        inside = [np.mean(error <= norm.ppf((1 + level) / 2) * 0.1) for level in screening.LEVELS[1:-1]]
+        assert np.allclose(curves["calibration"]["Dropout"][repeat], [0.0, *inside, 1.0])
+        assert curves["rmse"]["MVE"][repeat][0] == pytest.approx(np.sqrt(np.mean(error**2)))  # nothing is left out at 0
+        chosen = np.argsort(discovery["dropout_mean"].to_numpy(), kind="stable")[:50]
+        assert curves["baseline"]["Dropout"][repeat] == pytest.approx(np.mean(discovery["y"].to_numpy()[chosen] < 0.2))
+    assert not np.allclose(curves["rmse"]["MVE"], everything["rmse"]["MVE"])
+
+
+def test_a_mask_of_the_wrong_length_is_refused(tmp_path):
+    write_store(tmp_path)
+    with pytest.raises(ValueError, match="60 discovery molecules"):
+        screening.screening_curves(tmp_path, "stokes", "random", "heldout", ALPHA, keep=np.ones(59, bool))
+
+
+def test_the_smiles_of_a_dataset_are_read_from_its_source_by_the_id_of_the_canonical_smiles(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "data" / "external").mkdir(parents=True)
+    (tmp_path / "config" / "datasets.yaml").write_text(
+        "sources:\n  a: {path: data/external/a.csv}\ndatasets:\n  stokes: {source: a, smiles: SMILES, targets: {od600: Mean_Inhibition}}\n"
+    )
+    pd.DataFrame({"SMILES": ["OCC", "not a molecule", "CCN"], "Mean_Inhibition": [1, 2, 3]}).to_csv(tmp_path / "data" / "external" / "a.csv", index=False)
+    found = screening.smiles_by_id(tmp_path, "stokes")
+    assert sorted(found.values()) == ["CCN", "CCO"]  # RDKit's canonical form; the row that is no molecule is left out
+    assert all(identifier == clean.molecule_id(smiles) for identifier, smiles in found.items())
+
+
+def write_relatives(tmp_path, monkeypatch):
+    """A store whose discovery molecule 3 is a salt of held-back molecule 3 and whose molecule 7 is validation molecule 0."""
+    write_store(tmp_path)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "datasets.yaml").write_text("sources: {}\ndatasets:\n  stokes: {discovery: stokes_discovery}\n")
+    training = {f"held_{i}": "C" * (i + 2) + "O" for i in range(50)} | {f"validation_{i}": "C" * (i + 2) + "N" for i in range(20)}
+    discovery = {f"discovery_{i}": "C" * (i + 2) + "S" for i in range(60)} | {"discovery_3": "CCCCCO.Cl", "discovery_7": "CC" + "N"}
+    monkeypatch.setattr(screening, "smiles_by_id", lambda root, dataset: {"stokes": training, "stokes_discovery": discovery}[dataset])
+
+
+def test_the_discovery_molecules_without_a_relative_among_the_training_molecules_are_found(tmp_path, monkeypatch):
+    write_relatives(tmp_path, monkeypatch)
+    keep = screening.unrelated_discovery(tmp_path, "stokes", "random")
+    assert keep.shape == (60,) and np.flatnonzero(~keep).tolist() == [3, 7]
+
+
+def test_the_figure_of_the_unrelated_molecules_is_written_with_numbers_that_leave_the_relatives_out(tmp_path, monkeypatch):
+    write_relatives(tmp_path, monkeypatch)
+    files = screening.screening_figure(tmp_path, "stokes-unrelated", "random", ALPHA)
+    assert {path.suffix for path in files} == {".pdf", ".png", ".svg", ".csv"}
+    screening.screening_figure(tmp_path, "stokes", "random", ALPHA)
+    unrelated = pd.read_csv(tmp_path / "figures" / "random" / "stokes-unrelated.csv")
+    everything = pd.read_csv(tmp_path / "figures" / "random" / "stokes.csv")
+    keep = screening.unrelated_discovery(tmp_path, "stokes", "random")
+    expected = screening.numbers_of(screening.screening_curves(tmp_path, "stokes", "random", "heldout", ALPHA, keep=keep))
+    assert np.allclose(unrelated["mean"].to_numpy(float), expected["mean"].to_numpy(float), equal_nan=True)
+    assert not np.allclose(unrelated["mean"].to_numpy(float), everything["mean"].to_numpy(float), equal_nan=True)
+
+
+def coverage_by_hand(held, validation, discovery, calibration, alpha, keep=None):
+    """The coverage of the discovery molecules by the sorted quantile interval, and by the same interval moved by the
+    conformal quantile of the scores of the calibration molecules (the ceil((n + 1)(1 - alpha))-th smallest)."""
+
+    def interval(frame):
+        lower, upper = frame[f"quantile_{alpha}_lower"].to_numpy(), frame[f"quantile_{alpha}_upper"].to_numpy()
+        return np.minimum(lower, upper), np.maximum(lower, upper), frame["y"].to_numpy()
+
+    rows = held[held["subset"] == held["subset"].min()] if calibration == "heldout" else validation
+    lower, upper, y = interval(rows)
+    scores = np.sort(np.maximum(lower - y, y - upper))
+    rank = int(np.ceil((len(scores) + 1) * (1 - alpha)))
+    shift = np.inf if rank > len(scores) else scores[rank - 1]
+    lower, upper, y = interval(discovery)
+    keep = np.ones(len(y), bool) if keep is None else keep
+    inside = lambda low, up: float(np.mean(((y >= low) & (y <= up))[keep]))
+    return inside(lower, upper), inside(lower - shift, upper + shift)
+
+
+LEVELS_TRAINED = (0.01, 0.6, ALPHA)  # the first needs more calibration molecules than the first held-back subset has
+
+
+@pytest.mark.parametrize("calibration", screening.CALIBRATIONS)
+def test_the_quantile_methods_are_drawn_at_their_trained_levels_with_the_coverage_of_their_own_intervals(tmp_path, calibration):
+    write_store(tmp_path, levels=LEVELS_TRAINED)
+    curves = screening.screening_curves(tmp_path, "stokes", "random", calibration, ALPHA)
+    assert np.allclose(curves["levels"], [1 - a for a in sorted(LEVELS_TRAINED, reverse=True)])  # nominal coverage, rising
+    assert curves["calibration"]["QR"].shape == curves["calibration"]["CQR"].shape == (3, 3)
+    for repeat in range(3):
+        held, validation, discovery = parts(seed=repeat, levels=LEVELS_TRAINED)
+        for position, alpha in enumerate(sorted(LEVELS_TRAINED, reverse=True)):
+            raw, conformal = coverage_by_hand(held, validation, discovery, calibration, alpha)
+            assert curves["calibration"]["QR"][repeat][position] == pytest.approx(raw)
+            assert curves["calibration"]["CQR"][repeat][position] == pytest.approx(conformal)
+    assert curves["calibration"]["CQR"][:, 2].tolist() == [1.0, 1.0, 1.0]  # 99%: too few molecules to calibrate, so the interval is infinite
+
+
+def test_the_other_methods_keep_the_curve_of_the_normal_interval_at_every_level(tmp_path):
+    write_store(tmp_path, levels=LEVELS_TRAINED)
+    curves = screening.screening_curves(tmp_path, "stokes", "random", "heldout", ALPHA)
+    assert curves["calibration"]["MVE"].shape == (3, len(screening.LEVELS)) and curves["calibration"]["Dropout"].shape == (3, len(screening.LEVELS))
+
+
+def test_the_coverage_at_the_trained_levels_leaves_out_the_discovery_molecules_that_are_not_kept(tmp_path):
+    write_store(tmp_path, levels=LEVELS_TRAINED)
+    keep = np.arange(60) % 3 != 0
+    curves = screening.screening_curves(tmp_path, "stokes", "random", "heldout", ALPHA, keep=keep)
+    for repeat in range(3):
+        held, validation, discovery = parts(seed=repeat, levels=LEVELS_TRAINED)
+        raw, conformal = coverage_by_hand(held, validation, discovery, "heldout", 0.6, keep)
+        assert curves["calibration"]["QR"][repeat][0] == pytest.approx(raw) and curves["calibration"]["CQR"][repeat][0] == pytest.approx(conformal)  # the first is alpha 0.6
+
+
+def test_the_numbers_of_the_calibration_panel_have_a_row_for_each_trained_level_of_the_quantile_methods(tmp_path):
+    write_store(tmp_path, levels=LEVELS_TRAINED)
+    screening.screening_figure(tmp_path, "stokes", "random", ALPHA)
+    numbers = pd.read_csv(tmp_path / "figures" / "random" / "stokes.csv")
+    panel = numbers[numbers["panel"] == "B"]
+    for label in ("QR", "CQR"):
+        rows = panel[panel["label"] == label]
+        assert rows["x"].tolist() == pytest.approx([1 - a for a in sorted(LEVELS_TRAINED, reverse=True)])
+    assert len(panel[panel["label"] == "MVE"]) == len(screening.LEVELS)
+
+
+def test_uncalibrated_methods_are_dashed_with_open_markers_and_calibrated_ones_solid_with_filled_markers_and_the_diagonal_is_black(tmp_path, monkeypatch):
+    from matplotlib.colors import to_hex
+
+    write_store(tmp_path, levels=LEVELS_TRAINED)
+    saved = []
+    monkeypatch.setattr(screening, "save", lambda fig, root, name, numbers, scheme: saved.append(fig) or [])
+    screening.screening_figure(tmp_path, "stokes", "random", ALPHA)
+    (fig,) = saved
+    assert [text.get_text() for text in fig.legends[0].get_texts()][:-1] == list(screening.LABELS)  # the sequence of the manuscript
+    for ax in fig.axes[:2]:  # the confidence curves and the calibration curves have a line per method
+        styles = {line.get_label(): line.get_linestyle() for line in ax.lines if line.get_label() in screening.LABELS}
+        assert all(style == ("-" if label in ("CMVE", "CQR") else "--") for label, style in styles.items())
+    (diagonal,) = [line for line in fig.axes[1].lines if list(line.get_xdata()) == [0, 1] and list(line.get_ydata()) == [0, 1]]
+    assert diagonal.get_color() == "black" and diagonal.get_linestyle() == ":"
+    markers = {container.get_label(): container.lines[0] for container in fig.axes[1].containers}
+    assert set(markers) == {"QR", "CQR"}
+    assert to_hex(markers["QR"].get_markerfacecolor()) == "#ffffff"  # uncalibrated: open
+    assert markers["CQR"].get_markerfacecolor() == markers["CQR"].get_markeredgecolor()  # calibrated: filled
+    assert markers["QR"].get_linestyle() == "--" and markers["CQR"].get_linestyle() == "-"
