@@ -127,6 +127,8 @@ def test_coverage_is_averaged_over_draws_per_level(tmp_path):
     nominal, per_repeat = figures.trained_level_curve(values, "PPBR", "QR")
     assert nominal.tolist() == pytest.approx([0, 0.5, 0.9, 1])
     assert per_repeat.tolist() == [pytest.approx([0, 0.5, 0.5, 1])] * 2
+    nominal, per_repeat = figures.trained_level_curve(values, "PPBR", "QR", ends=False)  # the levels alone
+    assert nominal.tolist() == pytest.approx([0.5, 0.9]) and per_repeat.tolist() == [pytest.approx([0.5, 0.5])] * 2
     assert figures.reads_predictions("coverage_tdc") and figures.reads_predictions("cal_lower-N")
     assert not figures.reads_predictions("auce_1")
 
@@ -159,8 +161,8 @@ def test_calibrated_methods_are_solid_in_the_color_of_their_dashed_uncalibrated_
     assert {styles[label]["linestyle"] for label in ("Ensemble", "Dropout", "Evidential", "MVE", "QR")} == {"--"}
     assert styles["CMVE"] == {"color": COLORS["MVE"], "linestyle": "-"}
     assert styles["CQR"] == {"color": COLORS["QR"], "linestyle": "-"}
-    usual = figures.curve_styles(FIGURES["cal_lower-N"])  # the other figures are as they were
-    assert usual == {label: {"color": COLORS[label], "linestyle": "-"} for label in BENCHMARK}
+    usual = figures.curve_styles(FIGURES["cal_lower-N"])  # CQR is the only calibrated method of the other figures
+    assert usual == {label: {"color": COLORS[label], "linestyle": "-" if label == "CQR" else "--"} for label in BENCHMARK}
 
     # The calibrated methods are read from the interval table, at the levels of the quantile models.
     rows = []
@@ -171,9 +173,9 @@ def test_calibrated_methods_are_solid_in_the_color_of_their_dashed_uncalibrated_
     (tmp_path / figures.results_dir("cluster")).mkdir(parents=True)
     pd.DataFrame(rows).to_csv(tmp_path / figures.results_dir("cluster") / "metrics_interval.csv", index=False)
     values = figures.coverage_values(tmp_path, "higher-N", "cluster", figures.level_methods(figure))
-    assert set(values["method"]) == {"QR", "CMVE", "CQR"}
-    nominal, per_repeat = figures.trained_level_curve(values, "Enamine", "CMVE")
-    assert nominal.tolist() == pytest.approx([0, 0.9, 1]) and per_repeat.tolist() == [pytest.approx([0, 0.91, 1])] * 2
+    assert set(values["method"]) == {"QR", "CQR"}  # CMVE is a curve at every level
+    nominal, per_repeat = figures.trained_level_curve(values, "Enamine", "CQR")
+    assert nominal.tolist() == pytest.approx([0, 0.9, 1]) and per_repeat.tolist() == [pytest.approx([0, 0.9, 1])] * 2
 
 
 @pytest.mark.parametrize("group", ["higher-N", "tdc"])
@@ -475,10 +477,10 @@ def test_the_forest_plot_of_the_calibration_measures(tmp_path, monkeypatch):
     labels = [item.get_text() for item in legend.get_texts()]
     assert labels == ["Ensemble", "Dropout", "Evidential", "MVE", "QR (68.27%)", "CMVE", "CQR (68.27%)"]
     markers = {label: container.lines[0] for label, container in zip(LANES, panels[0].containers, strict=True)}
-    for calibrated, counterpart in (("CMVE", "MVE"), ("CQR", "QR")):  # open circles in the color of the uncalibrated method
-        assert to_hex(markers[calibrated].get_markerfacecolor()) == "#ffffff"
-        assert markers[calibrated].get_markeredgecolor() == markers[counterpart].get_markeredgecolor()
-        assert markers[counterpart].get_markerfacecolor() == markers[counterpart].get_markeredgecolor()
+    for calibrated, counterpart in (("CMVE", "MVE"), ("CQR", "QR")):  # filled circles in the color of the uncalibrated method, which is open
+        assert markers[calibrated].get_markerfacecolor() == markers[calibrated].get_markeredgecolor() == markers[counterpart].get_markeredgecolor()
+        assert to_hex(markers[counterpart].get_markerfacecolor()) == "#ffffff"
+    assert all(to_hex(markers[label].get_markerfacecolor()) == "#ffffff" for label in SEVEN[:5])  # every uncalibrated method is open
     colors = {"Dropout": "#0072b2", "Ensemble": "#d55e00", "MVE": "#009e73", "Evidential": "#56b4e9", "QR": "#e69f00"}  # of the method, wherever it is
     assert {label: to_hex(markers[label].get_color()) for label in SEVEN[:5]} == colors
     assert set(numbers["measure"]) == {"auce", "ence", "nll"} and set(numbers["method"]) == set(LANES)
@@ -494,7 +496,7 @@ RAW_METHODS = ("Ensemble", "Dropout", "Evidential", "MVE", "QR")
 def test_the_selected_figures_are_the_raw_methods_on_six_datasets_from_the_largest_to_the_smallest():
     assert [dataset for _, dataset, _ in figures.GROUPS["selected"]] == list(SELECTED)
     assert [figures.SIZE_ORDER.index(dataset) for dataset in SELECTED] == sorted(figures.SIZE_ORDER.index(dataset) for dataset in SELECTED)
-    assert figures.SELECTED_METHODS == RAW_METHODS  # CQR is analyzed apart, in the text
+    assert figures.SELECTED_METHODS == RAW_METHODS  # the confidence curves show no calibrated method
     for name in ("rmse_selected", "cal_selected"):
         assert figures.figure_datasets(name) == list(SELECTED) and figures.reads_predictions(name)
     assert figures.metric_table("rmse_selected") is None  # QR is ranked by its interval width, from the predictions
@@ -512,10 +514,16 @@ def drawn_selected(monkeypatch, name):
         return {label: base + 0.01 * np.arange(3)[:, None] + 0.02 * position for position, label in enumerate(labels)}
 
     def coverage(root, group, scheme, methods=None):
-        rows = [(title, "QR", 1 - nominal, nominal, repeat, nominal - 0.05 + 0.01 * repeat) for title, _, _ in figures.GROUPS[group] for nominal in (0.2, 0.5, 0.9) for repeat in range(3)]
+        requests.append(("coverage", tuple(methods)))
+        rows = [(title, label, 1 - nominal, nominal, repeat, nominal - 0.05 + 0.01 * repeat) for title, _, _ in figures.GROUPS[group] for label in methods for nominal in (0.2, 0.5, 0.9) for repeat in range(3)]
         return pd.DataFrame(rows, columns=["panel", "method", "alpha", "nominal", "repeat", "coverage"])
 
+    def conformalized(root, dataset, target, scheme):
+        requests.append(("conformalized", dataset))
+        return np.linspace(0.0, 1.0, len(figures.LEVELS)) + 0.01 * np.arange(3)[:, None]
+
     monkeypatch.setattr(figures, "panel_curves", curves)
+    monkeypatch.setattr(figures, "conformalized_curve", conformalized)
     monkeypatch.setattr(figures, "coverage_values", coverage)
     monkeypatch.setattr(figures, "dataset_sizes", lambda root: {"enamine": 49699, "ld50": 7342, "lipo": 4200, "solubility": 2173, "clearance": 1245, "freesolv": 642})
     monkeypatch.setattr(figures, "load_analysis", lambda root: {"sigma_alpha": 0.3173})
@@ -545,13 +553,75 @@ def test_the_confidence_curves_of_the_selected_datasets_rank_qr_by_its_interval_
 
 def test_the_calibration_curve_of_qr_is_made_of_its_trained_levels(monkeypatch):
     fig, numbers, requests = drawn_selected(monkeypatch, "cal_selected")
-    assert all(kind == "cal" and "QR" not in labels and levels == {} for kind, _, labels, levels in requests)
+    curves = [request for request in requests if request[0] not in ("coverage", "conformalized")]
+    assert curves and all(kind == "cal" and labels == ("Ensemble", "Dropout", "Evidential", "MVE") and levels == {} for kind, _, labels, levels in curves)
+    assert ("coverage", ("QR", "CQR")) in requests  # the two quantile methods are read at the levels of their models
     qr = numbers[(numbers["method"] == "QR") & (numbers["panel"] == "LD50")]
-    assert qr["x"].tolist() == pytest.approx([0, 0.2, 0.5, 0.9, 1])
-    assert qr["mean"].tolist()[0] == 0 and qr["mean"].tolist()[-1] == 1  # anchored at the corners
+    assert qr["x"].tolist() == pytest.approx([0.2, 0.5, 0.9])  # the levels of its models and nothing else: no corners added
+    assert qr["mean"].tolist() == pytest.approx([0.2 - 0.04, 0.5 - 0.04, 0.9 - 0.04])  # the coverage there, as the intervals give it
     assert len(numbers[(numbers["method"] == "MVE") & (numbers["panel"] == "LD50")]) == len(figures.LEVELS)
+    assert len(numbers[(numbers["method"] == "CMVE") & (numbers["panel"] == "LD50")]) == len(figures.LEVELS)  # a curve, not markers
+    cqr = numbers[(numbers["method"] == "CQR") & (numbers["panel"] == "LD50")]
+    assert cqr["x"].tolist() == pytest.approx([0.2, 0.5, 0.9])
     assert fig.get_size_inches().tolist() == [7.0, 5.1]
     assert all(ax.get_aspect() == 1 for ax in fig.axes)  # square panels, the diagonal is at 45 degrees
+
+
+def test_the_quantile_methods_are_markers_with_error_bars_and_the_others_curves_with_a_band_in_the_calibration_curves(monkeypatch):
+    from matplotlib.collections import PolyCollection
+
+    fig, _, _ = drawn_selected(monkeypatch, "cal_selected")
+    for ax in fig.axes:
+        assert sum(isinstance(collection, PolyCollection) for collection in ax.collections) == 5  # a band for each method but QR and CQR
+        by_label = {container.get_label(): container for container in ax.containers}
+        assert set(by_label) == {"QR", "CQR"} and all(container.has_yerr for container in by_label.values())
+        for label, container in by_label.items():
+            assert container.lines[0].get_marker() == "o" and container.lines[0].get_xdata().tolist() == pytest.approx([0.2, 0.5, 0.9])
+
+
+def test_uncalibrated_methods_are_dashed_with_open_circles_and_calibrated_ones_solid_with_filled_circles(monkeypatch):
+    from matplotlib.colors import to_hex
+
+    fig, _, _ = drawn_selected(monkeypatch, "cal_selected")
+    ax = fig.axes[0]
+    lines = {line.get_label(): line for line in ax.lines}
+    assert {label: lines[label].get_linestyle() for label in ("Ensemble", "Dropout", "Evidential", "MVE")} == dict.fromkeys(("Ensemble", "Dropout", "Evidential", "MVE"), "--")
+    assert lines["CMVE"].get_linestyle() == "-" and lines["CMVE"].get_marker() in ("None", "", None)
+    by_label = {container.get_label(): container.lines[0] for container in ax.containers}
+    assert by_label["QR"].get_linestyle() == "--" and to_hex(by_label["QR"].get_markerfacecolor()) == "#ffffff"
+    assert by_label["CQR"].get_linestyle() == "-" and by_label["CQR"].get_markerfacecolor() == by_label["CQR"].get_markeredgecolor()
+    assert by_label["CMVE" if "CMVE" in by_label else "CQR"].get_color() == figures.FOREST_COLORS["QR"]  # a calibrated method has the color of its counterpart
+    assert lines["CMVE"].get_color() == figures.FOREST_COLORS["MVE"]
+
+
+def test_the_diagonal_of_perfect_calibration_is_black_and_dotted(monkeypatch):
+    fig, _, _ = drawn_selected(monkeypatch, "cal_selected")
+    for ax in fig.axes:
+        (diagonal,) = [line for line in ax.lines if list(line.get_xdata()) == [0, 1] and list(line.get_ydata()) == [0, 1]]
+        assert diagonal.get_color() == "black" and diagonal.get_linestyle() == ":"
+
+
+def test_every_confidence_curve_of_the_selected_datasets_is_dashed_because_none_is_calibrated(monkeypatch):
+    fig, _, _ = drawn_selected(monkeypatch, "rmse_selected")
+    for ax in fig.axes:
+        assert [line.get_linestyle() for line in ax.lines] == ["--"] * 5
+
+
+def test_the_calibration_curve_of_cmve_is_the_coverage_of_its_conformalized_normal_interval(monkeypatch):
+    errors = np.array([0.5, 1.0, 1.5, 2.0, 0.1, 0.9, 1.6, 3.0])  # four molecules to calibrate on, four to test on
+    table = pd.DataFrame({"id": range(8), "y": errors, "mve_mean": 0.0, "mve_var": 1.0})
+    calibration = np.array([True] * 4 + [False] * 4)
+    monkeypatch.setattr(figures, "load_analysis", lambda root: {"redraws": 1})
+    monkeypatch.setattr(figures, "load_training", lambda root: {"repeats": 2})
+    monkeypatch.setattr(figures, "target_table", lambda root, dataset, target, repeat, scheme: table)
+    monkeypatch.setattr(figures, "draws", lambda table, protocol, redraws, name: [(0, calibration, ~calibration)])
+    curve = figures.conformalized_curve(Path("."), "enamine", None, "cluster")
+    assert curve.shape == (2, len(LEVELS))
+    # level 0.5: z = 0.6745, scores |e| - z, the 3rd smallest of 4 is 0.8255, so the half width is 1.5 and two of four test errors are within it
+    assert curve[0][50] == pytest.approx(0.5)
+    # level 0.9: the calibration set is too small for it, so the interval is infinite and holds every molecule
+    assert curve[0][90] == pytest.approx(1.0)
+    assert curve[:, 0].tolist() == [0.0, 0.0] and curve[:, -1].tolist() == [1.0, 1.0]  # the ends of every curve
 
 
 def test_the_legend_of_the_confidence_curves_gives_the_nominal_coverage_of_qr_as_in_the_forest_plots(monkeypatch):
@@ -563,7 +633,7 @@ def test_the_legend_of_the_confidence_curves_gives_the_nominal_coverage_of_qr_as
 
 def test_the_legend_of_the_calibration_curves_has_no_single_level_for_qr(monkeypatch):
     fig, _, _ = drawn_selected(monkeypatch, "cal_selected")
-    assert [text.get_text() for text in fig.legends[0].get_texts()][-1] == "QR"  # its curve spans the levels its models were trained at
+    assert [text.get_text() for text in fig.legends[0].get_texts()] == ["Ensemble", "Dropout", "Evidential", "MVE", "QR", "CMVE", "CQR"]  # no single level for QR and CQR: they span the levels of their models
 
 
 # --- the calibration residuals of MVE, CMVE, QR and CQR on the six selected datasets ---------------------
@@ -631,12 +701,12 @@ def test_every_panel_has_a_dotted_line_at_zero_and_the_same_range_that_holds_all
     low, high = (numbers["mean"] - numbers["half_width"]).min(), (numbers["mean"] + numbers["half_width"]).max()
     for ax in fig.axes:
         zero = [line for line in ax.lines if line.get_linestyle() == ":" and list(line.get_ydata()) == [0, 0]]
-        assert len(zero) == 1
+        assert len(zero) == 1 and zero[0].get_color() == "black"
         assert ax.get_ylim() == fig.axes[0].get_ylim()  # shared, so the panels can be compared
         assert ax.get_ylim()[0] <= low and ax.get_ylim()[1] >= high  # nothing is cut off
 
 
-def test_raw_methods_have_filled_markers_on_dashed_lines_and_conformalized_ones_open_markers_on_solid_lines(monkeypatch):
+def test_raw_methods_have_open_markers_on_dashed_lines_and_conformalized_ones_filled_markers_on_solid_lines(monkeypatch):
     fig, _, _ = drawn_residuals(monkeypatch)
     handles = dict(zip(RESIDUAL_METHODS, fig.legends[0].legend_handles))
     for label, handle in handles.items():
@@ -644,7 +714,7 @@ def test_raw_methods_have_filled_markers_on_dashed_lines_and_conformalized_ones_
         assert handle.get_color() == figures.FOREST_COLORS[base]  # a method and its conformalized version share the color
         raw = label in ("MVE", "QR")
         assert handle.get_linestyle() == ("--" if raw else "-")
-        assert (handle.get_markerfacecolor() == figures.FOREST_COLORS[base]) == raw
+        assert (handle.get_markerfacecolor() == figures.FOREST_COLORS[base]) == (not raw)
     assert len(fig.axes[0].containers) == 4  # an error bar per method
 
 
@@ -727,3 +797,79 @@ def test_the_confidence_curve_of_cqr_ranks_by_the_signed_standard_deviation(monk
     assert (width[test] < 0).any()
     expected = figures.confidence_curve(y[test], ((lower + upper) / 2)[test], width[test])
     assert curve == pytest.approx(expected)
+
+
+# --- the figures of the original style follow the rules of the main text -----------------------------
+
+
+def drawn_curves(monkeypatch, name):
+    """Draw a figure of curves in the original style from made-up curves. Return the figure and its numbers."""
+    saved = []
+
+    def curves(root, kind, dataset, target, labels, levels, scheme):
+        points = len(figures.CUTOFFS if kind == "rmse" else figures.LEVELS)
+        base = np.linspace(1.0, 0.2, points) if kind == "rmse" else np.linspace(0.0, 1.0, points)
+        return {label: base + 0.01 * np.arange(3)[:, None] + 0.02 * position for position, label in enumerate(labels)}
+
+    def coverage(root, group, scheme, methods=None):
+        rows = [(title, label, 1 - nominal, nominal, repeat, nominal - 0.05 + 0.01 * repeat) for title, _, _ in figures.GROUPS[group] for label in (methods or figures.COVERAGE_METHODS) for nominal in (0.2, 0.5, 0.9) for repeat in range(3)]
+        return pd.DataFrame(rows, columns=["panel", "method", "alpha", "nominal", "repeat", "coverage"])
+
+    monkeypatch.setattr(figures, "panel_curves", curves)
+    monkeypatch.setattr(figures, "coverage_values", coverage)
+    monkeypatch.setattr(figures, "conformalized_curve", lambda root, dataset, target, scheme: np.linspace(0.0, 1.0, len(figures.LEVELS)) + 0.01 * np.arange(3)[:, None])
+    monkeypatch.setattr(figures, "load_analysis", lambda root: {"sigma_alpha": 0.3173, "figure_alphas": [0.05, 0.1, 0.3173]})
+    monkeypatch.setattr(figures, "save", lambda fig, root, name, numbers, scheme: saved.append((fig, numbers)) or [])
+    figures.draw_figure(Path("."), name, "cluster")
+    return saved[0]
+
+
+def diagonals(ax):
+    return [line for line in ax.lines if list(line.get_xdata()) == [0, 1] and list(line.get_ydata()) == [0, 1]]
+
+
+@pytest.mark.parametrize("name", ["cal_higher-N", "cal_tdc"])
+def test_the_calibration_curves_of_the_original_style_draw_qr_and_cqr_as_markers_with_error_bars_and_cmve_as_a_curve(monkeypatch, name):
+    from matplotlib.colors import to_hex
+
+    fig, numbers = drawn_curves(monkeypatch, name)
+    for ax in fig.axes:
+        lines = {line.get_label(): line for line in ax.lines}
+        assert all(lines[label].get_linestyle() == "--" for label in ("Ensemble", "Dropout", "Evidential", "MVE"))
+        assert lines["CMVE"].get_linestyle() == "-" and lines["CMVE"].get_marker() in ("None", "", None)  # a curve at every level
+        by_label = {container.get_label(): container for container in ax.containers}
+        assert set(by_label) == {"QR", "CQR"} and all(container.has_yerr for container in by_label.values())
+        assert by_label["QR"].lines[0].get_xdata().tolist() == pytest.approx([0.2, 0.5, 0.9])  # the levels of the models: no corners
+        assert by_label["QR"].lines[0].get_linestyle() == "--" and to_hex(by_label["QR"].lines[0].get_markerfacecolor()) == "#ffffff"
+        assert by_label["CQR"].lines[0].get_linestyle() == "-" and by_label["CQR"].lines[0].get_markerfacecolor() == by_label["CQR"].lines[0].get_markeredgecolor()
+        (diagonal,) = diagonals(ax)
+        assert diagonal.get_color() == "black" and diagonal.get_linestyle() == ":"
+    assert len(numbers[(numbers["method"] == "CMVE") & (numbers["panel"] == numbers["panel"].iloc[0])]) == len(figures.LEVELS)
+    legend = fig.legends[0] if fig.legends else fig.axes[0].get_legend()
+    assert [text.get_text() for text in legend.get_texts()] == ["Ensemble", "Dropout", "Evidential", "MVE", "QR", "CMVE", "CQR"]
+
+
+def test_in_the_other_figures_of_curves_the_calibrated_method_is_solid_and_the_uncalibrated_ones_dashed(monkeypatch):
+    fig, _ = drawn_curves(monkeypatch, "cal_lower-N")
+    for ax in fig.axes:
+        styles = {line.get_label(): line.get_linestyle() for line in ax.lines if line.get_label() in BENCHMARK}
+        assert styles == {label: ("-" if label == "CQR" else "--") for label in BENCHMARK}
+        (diagonal,) = diagonals(ax)
+        assert diagonal.get_color() == "black" and diagonal.get_linestyle() == ":"
+    fig, _ = drawn_curves(monkeypatch, "rmse_lower-N")
+    for ax in fig.axes:
+        assert {line.get_label(): line.get_linestyle() for line in ax.lines} == {"Ensemble": "--", "Dropout": "--", "Evidential": "--", "MVE": "--", "CQR": "-"}
+
+
+def test_the_coverage_curves_are_dashed_with_qr_as_open_markers_with_error_bars_and_no_corners(monkeypatch):
+    from matplotlib.colors import to_hex
+
+    fig, _ = drawn_curves(monkeypatch, "coverage_higher-N")
+    for ax in fig.axes:
+        lines = {line.get_label(): line for line in ax.lines}
+        assert all(lines[label].get_linestyle() == "--" for label in ("Ensemble", "Dropout", "Evidential", "MVE"))
+        (qr,) = ax.containers
+        assert qr.get_label() == "QR" and qr.has_yerr and qr.lines[0].get_xdata().tolist() == pytest.approx([0.2, 0.5, 0.9])
+        assert to_hex(qr.lines[0].get_markerfacecolor()) == "#ffffff"
+        (diagonal,) = diagonals(ax)
+        assert diagonal.get_color() == "black" and diagonal.get_linestyle() == ":"

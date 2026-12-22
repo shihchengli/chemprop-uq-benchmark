@@ -43,20 +43,25 @@ Kinds of figure
         that model. Those figures compare the methods before and after
         calibration, and have no curve of CQR from one model: the
         uncalibrated methods are dashed, and the conformally calibrated MVE
-        (``CMVE``) and ``CQR`` are solid lines in the colors of MVE and QR,
-        with the coverage of their intervals at the same levels (from the
-        interval table).
+        (``CMVE``) and ``CQR`` are solid lines in the colors of MVE and QR.
+        ``CMVE`` is a curve at every level (the coverage of the conformalized
+        normal interval of MVE), and QR and CQR are markers with error bars
+        at the levels of their models (from the interval table), open for QR
+        and filled for CQR, with no band and not joined to the corners. In
+        the other figures CQR is the only calibrated method, and solid. The
+        diagonal of perfect calibration is black and dotted.
     ``..._conformal``
         The same two kinds for CQR at the levels of ``figure_alphas``
         (``config/analysis.yaml``); a level that a dataset has no quantile
         model for is left out of its panel.
     ``coverage_<group>``
         Coverage curves of the uncalibrated methods: the fraction of test
-        values inside the interval against its nominal coverage, from (0, 0)
-        to (1, 1). The variance methods use the central normal interval of
-        every coverage of ``LEVELS`` (continuous curves, from the prediction
+        values inside the interval against its nominal coverage. The variance
+        methods use the central normal interval of every coverage of ``LEVELS``
+        (continuous dashed curves from (0, 0) to (1, 1), from the prediction
         files); QR uses the intervals of its own models, without a normal
-        approximation, at the levels it was trained at (markers, from
+        approximation, at the levels it was trained at (open markers with
+        error bars, not joined to the corners, from
         ``results/<scheme>/metrics_interval.csv``); each dataset shows the
         levels it has.
     ``<measure>_1``, ``<measure>_2``
@@ -84,7 +89,7 @@ Kinds of figure
         with its unit) and the rank correlation between uncertainty and
         absolute error. ``calibration`` shows the miscalibration area, the
         ENCE and the negative log likelihood, before and after calibration:
-        filled circles for the uncalibrated methods, open circles in the
+        open circles for the uncalibrated methods, filled circles in the
         colors of MVE and QR for ``CMVE`` and ``CQR``. Its last two axes are
         inverse hyperbolic sine axes (nearly linear near zero, logarithmic far
         from it), and the axis of the likelihood starts at -3, which cuts the
@@ -111,6 +116,7 @@ import pandas as pd
 
 from .metrics import (
     conformal_quantile,
+    conformalize,
     draws,
     load_analysis,
     mean_and_variance,
@@ -452,6 +458,29 @@ def panel_curves(
     return {label: np.array(values) for label, values in curves.items()}
 
 
+def conformalized_curve(root: Path, dataset: str, target: str | None, scheme: str) -> np.ndarray:
+    """Return repeats x ``LEVELS``: the share of the test molecules inside the conformalized normal interval of MVE
+    (CMVE) at each nominal coverage, each draw calibrated on its own molecules and the draws averaged."""
+    redraws = load_analysis(root)["redraws"]
+    curves = []
+    for repeat in range(load_training(root)["repeats"]):
+        table = target_table(root, dataset, target, repeat, scheme)
+        y = table["y"].to_numpy()
+        mean, variance = mean_and_variance(table, "mve")
+        with np.errstate(invalid="ignore"):
+            sigma = np.sqrt(variance)
+        per_draw = []
+        for _, calibration, test in draws(table, "exchangeable", redraws, f"{dataset}/repeat_{repeat}"):
+            inside = []
+            for level in LEVELS[1:-1]:
+                half = sigma * normal_quantile(level)
+                lower, upper = conformalize(y, mean - half, mean + half, calibration, 1 - level)
+                inside.append(np.mean((y[test] >= lower[test]) & (y[test] <= upper[test])))
+            per_draw.append([0.0, *inside, 1.0])
+        curves.append(np.mean(per_draw, axis=0))
+    return np.array(curves)
+
+
 def mean_and_interval(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Return the mean over the first axis and the half-width of its confidence interval (Student's t)."""
     from scipy import stats
@@ -515,9 +544,13 @@ def thicken(legend) -> None:
         line.set_linewidth(3.0)
 
 
-def legend_under(fig, ax) -> None:
-    """Put the legend of the curves of ``ax`` in one row under the panels of the figure."""
+def legend_under(fig, ax, order: tuple[str, ...] | None = None) -> None:
+    """Put the legend of the curves of ``ax`` in one row under the panels of the figure, in the sequence of ``order``
+    (Matplotlib puts error bars after lines)."""
     handles, labels = ax.get_legend_handles_labels()
+    if order is not None:
+        ranks = sorted(range(len(labels)), key=lambda position: order.index(labels[position]))
+        handles, labels = [handles[position] for position in ranks], [labels[position] for position in ranks]
     fig.tight_layout(rect=(0, 0.08, 1, 1))
     thicken(fig.legend(handles, labels, loc="lower center", ncol=len(labels), frameon=False, fontsize=18))
 
@@ -532,19 +565,35 @@ def curve_labels(figure: Curves) -> tuple[str, ...]:
 def level_methods(figure: Curves) -> dict[str, tuple[str, str]]:
     """Return the methods a figure draws at the trained levels: name -> (method, calibration) in the interval table."""
     methods = dict(COVERAGE_METHODS) if figure.qr_levels and "QR" in curve_labels(figure) else {}
-    return methods | {label: (CONFORMAL[label][0], "conformal") for label in figure.conformal}
+    return methods | {label: (CONFORMAL[label][0], "conformal") for label in figure.conformal if label == "CQR"}  # CMVE is a curve at every level
 
 
 def curve_styles(figure: Curves) -> dict[str, dict]:
     """Return the color and the line style of every method of a figure of curves, in the order of the legend.
 
-    Where calibrated methods are added (``conformal``), they are solid lines in
-    the color of their uncalibrated counterparts, and the uncalibrated methods
-    are dashed.
+    Calibrated methods are solid lines (CMVE and CQR, in the color of their
+    uncalibrated counterparts) and uncalibrated methods are dashed.
     """
-    dashed = "--" if figure.conformal else "-"
-    styles = {label: {"color": COLORS[label], "linestyle": dashed} for label in curve_labels(figure)}
+    styles = {label: {"color": COLORS[label], "linestyle": "-" if label in CONFORMAL else "--"} for label in curve_labels(figure)}
     return styles | {label: {"color": COLORS[CONFORMAL[label][1]], "linestyle": "-"} for label in figure.conformal}
+
+
+def draw_at_levels(ax, x, values, label: str, color) -> None:
+    """Draw a method that exists only at the levels of its models, in the original style: markers with error bars
+    (no band) joined by a line, open if the method is uncalibrated and filled if it is calibrated."""
+    mean, half_width = mean_and_interval(values)
+    calibrated = label in CONFORMAL
+    ax.errorbar(
+        x, mean, yerr=half_width, color=color, linestyle="-" if calibrated else "--", linewidth=2, marker="o", markersize=6,
+        markerfacecolor=color if calibrated else "white", markeredgewidth=1.5, capsize=3, elinewidth=1.5, label=label,
+    )
+
+
+def legend_in_order(ax, labels: tuple[str, ...], **options):
+    """Draw the legend of ``ax`` with the methods in the order of ``labels`` (Matplotlib puts error bars last)."""
+    handles, names = ax.get_legend_handles_labels()
+    order = sorted(range(len(names)), key=lambda position: labels.index(names[position]))
+    return ax.legend([handles[position] for position in order], [names[position] for position in order], **options)
 
 
 def curves_figure(root: Path, name: str, scheme: str) -> list[Path]:
@@ -577,31 +626,34 @@ def curves_figure(root: Path, name: str, scheme: str) -> list[Path]:
         if figure.levels:  # only the levels this dataset has quantile models for
             available = quantile_levels(load_predictions(root, dataset, 0, scheme))
             shown = tuple(label for label in labels if levels[label] in available)
-        continuous = tuple(label for label in shown if label not in at_levels)
+        continuous = tuple(label for label in shown if label not in at_levels and label != "CMVE")
         curves = panel_curves(root, figure.kind, dataset, target, continuous, levels, scheme)
+        if "CMVE" in shown:
+            curves["CMVE"] = conformalized_curve(root, dataset, target, scheme)
         for label in shown:  # in the order of the legend
-            style = {} if figure.levels else {"linestyle": styles[label]["linestyle"]}
-            if label in at_levels:
-                points, values = trained_level_curve(coverage, title, label)
-                style = (style if figure.conformal else {"linestyle": "--"}) | MARKERS
+            if label in at_levels:  # markers with error bars at the levels of the models
+                points, values = trained_level_curve(coverage, title, label, ends=False)
+                draw_at_levels(ax, points, values, label, colors[label])
+                mean, half_width = mean_and_interval(values)
             else:
                 points, values = x, curves[label]
-            mean, half_width = mean_and_interval(values)
-            ax.plot(points, mean, label=label, linewidth=2, color=colors[label], **style)
-            ax.fill_between(points, mean - half_width, mean + half_width, alpha=0.3, edgecolor=None, color=colors[label])
+                mean, half_width = mean_and_interval(values)
+                style = {} if figure.levels else {"linestyle": styles[label]["linestyle"]}
+                ax.plot(points, mean, label=label, linewidth=2, color=colors[label], **style)
+                ax.fill_between(points, mean - half_width, mean + half_width, alpha=0.3, edgecolor=None, color=colors[label])
             numbers.append(pd.DataFrame({"panel": title, "method": label, "x": points, "mean": mean, "half_width": half_width}))
         if row == rows - 1:
             ax.set_xlabel("Confidence percentile" if figure.kind == "rmse" else "Expected CDF", labelpad=10, fontsize=22)
         if column == 0:
             ax.set_ylabel("RMSE" if figure.kind == "rmse" else "Observed CDF", labelpad=10, fontsize=22)
             if not figure.legend_row:
-                thicken(ax.legend(loc=figure.loc, bbox_to_anchor=figure.anchor, frameon=False))
+                thicken(legend_in_order(ax, labels, loc=figure.loc, bbox_to_anchor=figure.anchor, frameon=False))
         if figure.kind == "cal":
-            ax.plot([0, 1], [0, 1], "k--")
+            ax.plot([0, 1], [0, 1], color="black", linestyle=":", linewidth=1.5)
         ax.set_title(title, pad=20, fontsize=26)
     fig.tight_layout()
     if figure.legend_row:
-        legend_under(fig, axes[0][0])
+        legend_under(fig, axes[0][0], labels)
     return save(fig, root, name, pd.concat(numbers, ignore_index=True), scheme)
 
 
@@ -869,7 +921,7 @@ def forest_figure(root: Path, name: str, scheme: str) -> list[Path]:
             for method in figure.methods:
                 part = rows[rows["method"] == method]
                 color = FOREST_COLORS[CONFORMAL[method][1] if method in CONFORMAL else method]
-                face = "white" if method in CONFORMAL else color  # open: calibrated; filled: not calibrated
+                face = color if method in CONFORMAL else "white"  # filled: calibrated; open: not calibrated
                 ax.errorbar(
                     part["mean"],
                     heights + offsets[method],
@@ -994,20 +1046,20 @@ def coverage_values(root: Path, group: str, scheme: str, methods: dict | None = 
     return pd.concat(parts, ignore_index=True)[["panel", "method", "alpha", "nominal", "repeat", "coverage"]]
 
 
-def trained_level_curve(values: pd.DataFrame, title: str, label: str) -> tuple[np.ndarray, np.ndarray]:
+def trained_level_curve(values: pd.DataFrame, title: str, label: str, ends: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """Return the nominal coverages a method has models for in a panel, and its coverage there (repeats x levels).
 
-    ``values`` are those of :func:`coverage_values`. The extremes (0, 0) and (1, 1) are added.
+    ``values`` are those of :func:`coverage_values`. The extremes (0, 0) and (1, 1) are added unless ``ends`` is false.
     """
     part = values[(values["panel"] == title) & (values["method"] == label)]
     trained = np.sort(part["nominal"].unique())
     per_repeat = part.pivot(index="repeat", columns="nominal", values="coverage")[trained].to_numpy()
+    if not ends:
+        return trained, per_repeat
     ends = np.ones((len(per_repeat), 1))
     return np.array([0.0, *trained, 1.0]), np.hstack([0 * ends, per_repeat, ends])
 
 
-TRAINED_LEVEL_STYLE = {"linestyle": "--", "marker": "o", "markersize": 6}
-MARKERS = {"marker": "o", "markersize": 6}  # of a curve made of the trained levels
 
 
 def coverage_figure(root: Path, name: str, scheme: str) -> list[Path]:
@@ -1026,23 +1078,24 @@ def coverage_figure(root: Path, name: str, scheme: str) -> list[Path]:
         ax = axes[row][column]
         curves = panel_curves(root, "cal", dataset, target, tuple(VARIANCE_METHODS), {}, scheme)
         for label in (*VARIANCE_METHODS, "QR"):
-            if label == "QR":
-                nominal, per_repeat = trained_level_curve(values, title, label)
-                style = TRAINED_LEVEL_STYLE
-            else:
-                per_repeat, nominal, style = curves[label], LEVELS, {}
-            mean, half_width = mean_and_interval(per_repeat)
-            ax.plot(nominal, mean, label=label, linewidth=2, color=COLORS[label], **style)
-            ax.fill_between(nominal, mean - half_width, mean + half_width, alpha=0.2, edgecolor=None, color=COLORS[label])
+            if label == "QR":  # at the levels of its models, with error bars and no band
+                nominal, per_repeat = trained_level_curve(values, title, label, ends=False)
+                draw_at_levels(ax, nominal, per_repeat, label, COLORS[label])
+                mean, half_width = mean_and_interval(per_repeat)
+            else:  # none of these methods is calibrated: dashed
+                per_repeat, nominal = curves[label], LEVELS
+                mean, half_width = mean_and_interval(per_repeat)
+                ax.plot(nominal, mean, label=label, linewidth=2, color=COLORS[label], linestyle="--")
+                ax.fill_between(nominal, mean - half_width, mean + half_width, alpha=0.2, edgecolor=None, color=COLORS[label])
             numbers.append(pd.DataFrame({"panel": title, "method": label, "nominal": nominal, "mean": mean, "half_width": half_width}))
-        ax.plot([0, 1], [0, 1], "k--", linewidth=1)
+        ax.plot([0, 1], [0, 1], color="black", linestyle=":", linewidth=1.5)
         ax.set_xlim(0, 1)
         ax.set_ylim(0, 1)
         if row == rows - 1:
             ax.set_xlabel("Nominal coverage", labelpad=10, fontsize=22)
         if column == 0:
             ax.set_ylabel("Observed coverage", labelpad=10, fontsize=22)
-            thicken(ax.legend(loc="upper left", frameon=False))
+            thicken(legend_in_order(ax, (*VARIANCE_METHODS, "QR"), loc="upper left", frameon=False))
         ax.set_title(title, pad=20, fontsize=26)
     fig.tight_layout()
     return save(fig, root, name, pd.concat(numbers, ignore_index=True), scheme)
@@ -1051,9 +1104,12 @@ def coverage_figure(root: Path, name: str, scheme: str) -> list[Path]:
 def selected_figure(root: Path, name: str, scheme: str) -> list[Path]:
     """Draw the confidence curves or the calibration curves of the selected datasets.
 
-    The methods are those without calibration. QR is ranked by the width of its interval in the confidence
-    curves (the same ranking as CQR), and drawn from its models at the levels they were trained at in the
-    calibration curves, as in the other figures.
+    The confidence curves are those of the methods without calibration, all dashed, with QR ranked by the width of
+    its interval (the same ranking as CQR). The calibration curves add the calibrated methods, as solid lines.
+    A curve that exists at every level is a line with a band, as for the variance methods and CMVE. QR and CQR
+    exist only at the levels their models were trained at, and are markers with error bars joined by a line (no
+    band, and not joined to the corners). The markers of an uncalibrated method are open and those of a calibrated
+    one filled. The perfect calibration is the black dotted diagonal.
     """
     import matplotlib
 
@@ -1063,32 +1119,43 @@ def selected_figure(root: Path, name: str, scheme: str) -> list[Path]:
     figure = FIGURES[name]
     panels = GROUPS[figure.group]
     sizes = dataset_sizes(root)
-    labels = SELECTED_METHODS
-    continuous = tuple(label for label in labels if label != "QR")
+    calibration_curves = figure.kind == "cal"
+    labels = (*SELECTED_METHODS, *CONFORMAL) if calibration_curves else SELECTED_METHODS
+    at_levels = ("QR", "CQR")  # the methods that exist at the levels of their models only
     sigma_alpha = load_analysis(root)["sigma_alpha"]
-    coverage = coverage_values(root, figure.group, scheme) if figure.kind == "cal" else None
+    coverage = coverage_values(root, figure.group, scheme, {label: RESIDUAL_SOURCES[label] for label in at_levels}) if calibration_curves else None
     numbers = []
     with plt.rc_context():  # the style ends with the figure
         matplotlib.rcdefaults()
         plt.rcParams.update(FOREST_STYLE | BOXED)
         rows = int(np.ceil(len(panels) / figure.columns))
-        fig, axes = plt.subplots(rows, figure.columns, figsize=figure.size, sharex=True, sharey=figure.kind == "cal", squeeze=False)
+        fig, axes = plt.subplots(rows, figure.columns, figsize=figure.size, sharex=True, sharey=calibration_curves, squeeze=False)
         for position, (ax, (title, dataset, target)) in enumerate(zip(axes.ravel(), panels)):
-            if figure.kind == "rmse":
-                curves = panel_curves(root, "rmse", dataset, target, labels, {"QR": sigma_alpha}, scheme)
+            if calibration_curves:
+                curves = panel_curves(root, "cal", dataset, target, tuple(label for label in SELECTED_METHODS if label != "QR"), {}, scheme)
+                curves["CMVE"] = conformalized_curve(root, dataset, target, scheme)
+                trained = {label: trained_level_curve(coverage, title, label, ends=False) for label in at_levels}
+                ax.plot([0, 1], [0, 1], color="black", linestyle=":", linewidth=1.0, zorder=1)
             else:
-                curves = panel_curves(root, "cal", dataset, target, continuous, {}, scheme)
-                trained, curves["QR"] = trained_level_curve(coverage, title, "QR")
-                ax.plot([0, 1], [0, 1], color="0.45", linestyle=":", linewidth=1.0, zorder=1)
+                curves = panel_curves(root, "rmse", dataset, target, labels, {"QR": sigma_alpha}, scheme)
             for label in labels:
-                x = CUTOFFS if figure.kind == "rmse" else trained if label == "QR" else LEVELS
-                style = {"linestyle": "--", "marker": "o", "markersize": 2.6} if figure.kind == "cal" and label == "QR" else {}
-                mean, half_width = mean_and_interval(curves[label])
-                ax.plot(x, mean, color=FOREST_COLORS[label], linewidth=1.3, label=label, **style)
-                ax.fill_between(x, np.clip(mean - half_width, 0, None), mean + half_width, color=FOREST_COLORS[label], alpha=0.18, linewidth=0)
+                color = FOREST_COLORS[CONFORMAL[label][1] if label in CONFORMAL else label]  # a calibrated method has the color of its counterpart
+                style = "-" if label in CONFORMAL else "--"  # calibrated: solid; uncalibrated: dashed
+                if calibration_curves and label in at_levels:  # at the levels of its models: markers and error bars, open if uncalibrated
+                    x, values = trained[label]
+                    mean, half_width = mean_and_interval(values)
+                    ax.errorbar(
+                        x, mean, yerr=half_width, color=color, linestyle=style, linewidth=1.2, marker="o", markersize=3.6,
+                        markerfacecolor=color if label in CONFORMAL else "white", markeredgewidth=1.0, capsize=1.5, elinewidth=0.8, label=label,
+                    )
+                else:
+                    x = LEVELS if calibration_curves else CUTOFFS
+                    mean, half_width = mean_and_interval(curves[label])
+                    ax.plot(x, mean, color=color, linestyle=style, linewidth=1.3, label=label)
+                    ax.fill_between(x, np.clip(mean - half_width, 0, None), mean + half_width, color=color, alpha=0.18, linewidth=0)
                 numbers.append(pd.DataFrame({"panel": title, "method": label, "x": x, "mean": mean, "half_width": half_width}))
             ax.set_title(f"({'abcdefghi'[position]}) {title} ({sizes[dataset]:,})", loc="left", fontweight="bold")
-            if figure.kind == "cal":
+            if calibration_curves:
                 ax.set_xlim(0, 1)
                 ax.set_ylim(0, 1)
                 ax.set_aspect("equal")
@@ -1096,13 +1163,14 @@ def selected_figure(root: Path, name: str, scheme: str) -> list[Path]:
                 ax.set_xlim(0, 1)  # the curves stop at 0.98, the last cutoff
                 ax.set_xticks([0, 0.2, 0.4, 0.6, 0.8, 1.0])
         for ax in axes[-1]:
-            ax.set_xlabel("Confidence percentile" if figure.kind == "rmse" else "Nominal coverage")
+            ax.set_xlabel("Nominal coverage" if calibration_curves else "Confidence percentile")
         for ax in axes[:, 0]:
-            ax.set_ylabel("RMSE" if figure.kind == "rmse" else "Observed coverage")
+            ax.set_ylabel("Observed coverage" if calibration_curves else "RMSE")
         handles, names = axes[0][0].get_legend_handles_labels()
-        if figure.kind == "rmse":  # the coverage of the interval that ranks the molecules, as in the forest plots
+        if not calibration_curves:  # the coverage of the interval that ranks the molecules, as in the forest plots
             names = [f"{label} ({100 * (1 - sigma_alpha):.4g}%)" if label == "QR" else label for label in names]
-        fig.legend(handles, names, loc="outside lower center", ncol=len(labels), handlelength=1.8, markerscale=1.5)
+        order = [labels.index(label.split(" (")[0]) for label in names]
+        fig.legend([handles[i] for i in np.argsort(order)], [names[i] for i in np.argsort(order)], loc="outside lower center", ncol=len(labels), handlelength=1.8, markerscale=1.5)
         return save(fig, root, name, pd.concat(numbers, ignore_index=True), scheme)
 
 
@@ -1123,7 +1191,7 @@ def residual_figure(root: Path, name: str, scheme: str) -> list[Path]:
     """Draw observed minus nominal coverage against nominal coverage for MVE, QR and their conformalized versions.
 
     The methods are evaluated at the levels they have in the interval table: those of the models trained for QR, and
-    the same for the others. Raw methods are drawn with filled markers on dashed lines, conformalized ones with open
+    the same for the others. Raw methods are drawn with open markers on dashed lines, conformalized ones with filled
     markers on solid lines, in the color of their raw method.
     """
     import matplotlib
@@ -1150,14 +1218,14 @@ def residual_figure(root: Path, name: str, scheme: str) -> list[Path]:
         rows = int(np.ceil(len(panels) / figure.columns))
         fig, axes = plt.subplots(rows, figure.columns, figsize=figure.size, sharex=True, sharey=True, squeeze=False)
         for position, (ax, (title, dataset, _)) in enumerate(zip(axes.ravel(), panels)):
-            ax.axhline(0, color="0.45", linestyle=":", linewidth=1.0, zorder=1)
+            ax.axhline(0, color="black", linestyle=":", linewidth=1.0, zorder=1)
             for label in RESIDUAL_SOURCES:
                 nominal, mean, half_width = curves[title, label]
                 raw = RESIDUAL_SOURCES[label][1] == "raw"
                 color = FOREST_COLORS[CONFORMAL[label][1] if label in CONFORMAL else label]  # that of the raw method
                 ax.errorbar(
                     nominal, mean, yerr=half_width, color=color, linestyle="--" if raw else "-", linewidth=1.2, marker="o", markersize=3.6,
-                    markerfacecolor=color if raw else "white", markeredgewidth=1.0, capsize=1.5, elinewidth=0.8, label=label,
+                    markerfacecolor="white" if raw else color, markeredgewidth=1.0, capsize=1.5, elinewidth=0.8, label=label,
                 )  # fmt: skip
                 numbers.append(pd.DataFrame({"panel": title, "method": label, "x": nominal, "mean": mean, "half_width": half_width}))
             ax.set_title(f"({'abcdefghi'[position]}) {title} ({sizes[dataset]:,})", loc="left", fontweight="bold")
