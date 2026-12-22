@@ -3,8 +3,7 @@
 # `sources` lists every raw file with a pinned URL and a SHA-256 checksum.
 # `datasets` says how each benchmark dataset is built from one source.
 #
-# Not yet included (later stages): the QM9 noise and shift variants, and the
-# Stokes/Broad antibiotic screening sets.
+# Not yet included (later stages): the QM9 noise and shift variants.
 
 sources:
   # MoleculeNet, as distributed by DeepChem (the URLs hard-coded in
@@ -85,6 +84,19 @@ sources:
     url: https://zenodo.org/api/records/7626488/files/groupadditivity_h298.zip/content
     filename: groupadditivity_h298.zip
     sha256: e0eb2321e27f4ccf59bde9f813288570cbfb83d4fbdc6c727d8c65fb5977ffc0
+
+  # Antibiotic screening (Stokes et al., Cell 2020, 180, 688): growth
+  # inhibition of Escherichia coli by 2,335 molecules (OD600, lower is more
+  # inhibition), the training set of the virtual screening, and the 162
+  # molecules of the Broad Drug Repurposing Hub with measured OD600 that serve
+  # as its discovery set. Both files are kept in the repository, as they were
+  # given to the study of the manuscript (the columns are unchanged).
+  stokes_ecoli:
+    path: data/external/stokes_ecoli_growth_inhibition.csv
+    sha256: 03b26d474d0f5135921793b93542be54b8ba80ed1d50fc87f2c594517fe36f78
+  broad_discovery:
+    path: data/external/broad_drug_repurposing_hub_162.csv
+    sha256: 74d0b9149d440b35256aa8460309effdedecc3f878dcb03085b008e7dc21ac32
 
 # Each dataset: `source`, the SMILES column, and `targets` mapping the output
 # column name to the column name in the raw file. Optional `filters` keep only
@@ -259,4 +271,26 @@ datasets:
     noise:
       h298_noise_nitrogen: {target: h298, high_if: has_nitrogen, high: 20.0, low: 2.0, seed: 1}
       h298_noise_positive: {target: h298, high_if: positive, high: 20.0, low: 2.0, seed: 2}
+    split: false
+
+  # Antibiotic discovery. The data are strongly imbalanced (120 of the 2,335
+  # molecules have an OD600 of 0.2 or less, the hits), so, as in the study, a
+  # tenth of the molecules above 0.2 is kept (`downsample`, drawn with a seed from
+  # the molecules). The models are trained like those of the other datasets and,
+  # as in the study, are given the 200 normalized RDKit descriptors of Chemprop 1
+  # (config/training.yaml, `datasets`).
+  stokes:
+    source: stokes_ecoli
+    smiles: SMILES
+    targets: {od600: Mean_Inhibition}
+    downsample: {target: od600, above: 0.2, fraction: 0.1, seed: 0}
+    # The molecules these models are also used on, which they are not trained on.
+    discovery: stokes_discovery
+  # The discovery set: molecules that no model is trained on. It is not
+  # partitioned; its predictions are made by the models of `stokes`
+  # (`uqbench predict --part discovery`).
+  stokes_discovery:
+    source: broad_discovery
+    smiles: SMILES
+    targets: {od600: Mean_Inhibition}
     split: false

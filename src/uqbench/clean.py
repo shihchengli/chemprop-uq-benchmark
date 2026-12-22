@@ -33,6 +33,11 @@ column and as one 0/1 column per species (``species_<name>``), which the
 training stage gives to the models as extra input features. A molecule keeps
 the same ``id`` in all its rows.
 
+A dataset may keep only a fraction of the molecules whose target is above a
+limit (``downsample`` in the configuration: the ``target``, the limit
+``above``, the ``fraction`` kept and a ``seed``), applied to the merged and
+transformed table. The draw depends only on the set of molecules.
+
 A dataset may also define noisy copies of a target (``noise`` in the
 configuration). The noise is Gaussian, drawn from a seeded generator for the
 molecules in order of their id, so it depends only on the set of molecules.
@@ -134,6 +139,22 @@ def transformed(frame: pd.DataFrame, transforms: dict, targets: list[str]) -> pd
     return frame
 
 
+def downsampled(frame: pd.DataFrame, rule: dict, targets: list[str]) -> pd.DataFrame:
+    """Return the table without most of the rows whose target is above a limit.
+
+    Every row at or below ``above`` is kept; of the others, a random ``fraction``
+    (rounded to a whole number of rows). The draw is made from a generator
+    seeded with ``seed`` on the rows ordered by SMILES, so it depends only on
+    the set of molecules and not on the order of the raw file.
+    """
+    target = rule["target"]
+    if target not in targets:
+        raise ValueError(f"downsample: the dataset has no target '{target}'")
+    high = frame[frame[target] > rule["above"]].sort_values("smiles", kind="stable")
+    drawn = np.random.default_rng(rule["seed"]).choice(len(high), size=round(rule["fraction"] * len(high)), replace=False)
+    return frame[(frame[target] <= rule["above"]) | frame["smiles"].isin(set(high["smiles"].iloc[drawn]))]
+
+
 def clean_frame(raw: pd.DataFrame, spec: dict) -> tuple[pd.DataFrame, dict]:
     """Clean one raw table. Return the cleaned table and the counts for the report."""
     targets = list(spec["targets"])
@@ -178,6 +199,8 @@ def clean_frame(raw: pd.DataFrame, spec: dict) -> tuple[pd.DataFrame, dict]:
     merged = frame[repeated].groupby(keys, as_index=False).agg(aggregation)
     frame = pd.concat([single, merged[single.columns].astype(single.dtypes)]) if len(merged) else single
     frame = transformed(frame, spec.get("transforms", {}), targets)
+    if "downsample" in spec:
+        frame = downsampled(frame, spec["downsample"], targets)
     counts["data_points"] = len(frame)
     molecules = frame.drop_duplicates("smiles")
     counts["molecules"] = len(molecules)

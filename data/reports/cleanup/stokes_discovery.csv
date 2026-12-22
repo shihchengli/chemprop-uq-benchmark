@@ -1,0 +1,2 @@
+dataset,rows_raw,rows_after_filters,rows_with_target,rows_unusable_smiles,molecules_repeated,rows_merged_away,data_points,molecules,molecules_multi_fragment,sha256
+stokes_discovery,162,162,162,0,0,0,162,162,1,3a8b996f23ea8147d5789dce89186f9fd585e8145338bfef5287e4ef02dd5797

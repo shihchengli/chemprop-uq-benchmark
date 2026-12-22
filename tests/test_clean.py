@@ -254,3 +254,31 @@ def test_a_transformation_that_cannot_be_applied_is_an_error():
         clean_frame(raw, {**SPEC, "transforms": {"y": "square"}})
     with pytest.raises(ValueError, match="another"):  # a mistyped target must not pass unnoticed
         clean_frame(raw, {**SPEC, "transforms": {"another": "log10"}})
+
+
+def _graded_molecules(count: int) -> pd.DataFrame:
+    """Alkanes of growing length: distinct molecules, half of them with a value at or below 0.2."""
+    smiles = ["C" * (length + 1) for length in range(count)]
+    return pd.DataFrame({"SMILES": smiles, "value": [0.1 if index % 2 else 0.9 for index in range(count)]})
+
+
+def test_downsampling_keeps_the_low_values_and_a_seeded_fraction_of_the_high_ones():
+    raw = _graded_molecules(60)
+    rule = {"target": "y", "above": 0.2, "fraction": 0.1, "seed": 7}
+    frame, counts = clean_frame(raw, {**SPEC, "downsample": rule})
+    assert (frame["y"] <= 0.2).sum() == 30 and (frame["y"] > 0.2).sum() == 3  # 10% of the 30 high ones
+    assert counts["data_points"] == counts["molecules"] == 33
+    again, _ = clean_frame(raw.sample(frac=1, random_state=1), {**SPEC, "downsample": rule})
+    pd.testing.assert_frame_equal(frame, again)  # the same molecules whatever the row order
+    other, _ = clean_frame(raw, {**SPEC, "downsample": rule | {"seed": 8}})
+    assert set(other["id"]) != set(frame["id"]) and (other["y"] > 0.2).sum() == 3  # the seed chooses which
+
+
+def test_a_dataset_without_the_rule_is_not_downsampled():
+    frame, _ = clean_frame(_graded_molecules(60), SPEC)
+    assert len(frame) == 60
+
+
+def test_downsampling_a_target_the_dataset_does_not_have_is_an_error():
+    with pytest.raises(ValueError, match="downsample"):
+        clean_frame(_graded_molecules(10), {**SPEC, "downsample": {"target": "nope", "above": 0.2, "fraction": 0.1, "seed": 0}})
