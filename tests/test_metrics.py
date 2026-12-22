@@ -178,7 +178,7 @@ def test_a_repeat_is_evaluated_from_its_prediction_files_alone(tmp_path, capsys,
     from uqbench import metrics, store
 
     (tmp_path / "config").mkdir()
-    settings = {"redraws": 1, "sigma_alpha": 0.3173, "ence_bins": 50, "figure_alphas": [0.3173]}
+    settings = {"redraws": 1, "sigma_alpha": 0.3173, "ence_bins": 50}
     (tmp_path / "config" / "analysis.yaml").write_text(yaml.safe_dump(settings))
     table = predictions(n=400)
     table.insert(2, "target", "y_name")

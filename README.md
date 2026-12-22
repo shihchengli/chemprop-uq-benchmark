@@ -519,7 +519,6 @@ installed, Liberation Sans is used, which has the same letter widths.
 | Files | Figure |
 |---|---|
 | `rmse_<group>`, `cal_<group>` | confidence curves and calibration curves of the methods; groups `lower-N`, `higher-N`, `tdc`, `adme`, `qm9_co_training`. In the groups `higher-N` and `tdc`, the confidence curves show only methods without calibration (QR and not CQR), and the calibration curves compare the methods before and after calibration: the uncalibrated methods are dashed (QR at the levels its models were trained at, as in the coverage figures: open markers with error bars, not joined to the corners), and conformalized MVE (CMVE) and CQR are solid lines in the colors of MVE and QR (CMVE a curve at every level; CQR filled markers with error bars at the levels of its models, from `results/<scheme>/metrics_interval.csv`). In the other figures of curves CQR is the only calibrated method, and solid; the diagonal is black and dotted |
-| `rmse_<group>_conformal`, `cal_<group>_conformal` | the same for CQR at the manuscript's levels (68.27%, 90%, 95%; `figure_alphas` in `config/analysis.yaml`), each where the dataset has it |
 | `rmse_selected`, `cal_selected` | confidence curves and calibration curves of six datasets that span the range of sizes and of behaviors (Enamine, LD50, Lipo, Solubility, Clearance and FreeSolv, with their numbers of molecules, in panels (a) to (f)), for the main text. The confidence curves draw the methods without calibration (Ensemble, Dropout, Evidential, MVE and QR; the confidence curve of CQR is that of QR), all dashed, with QR ranked by the width of its interval and its legend giving the nominal coverage of that interval (68.27%), as in the forest plots. The calibration curves add the calibrated methods, which are solid: CMVE, a curve at every level (the coverage of the conformalized normal interval of MVE, calibrated in each draw), and CQR. QR and CQR exist only at the levels their models were trained at, and are markers with error bars (no band, not joined to the corners). The style rules of the main text: uncalibrated methods are dashed with open markers, calibrated ones solid with filled markers, a calibrated method has the color of its uncalibrated counterpart, and the diagonal of perfect calibration is black and dotted. These two have the style of the forest plots, sized for a two-column page (7.0 in wide) |
 | `cal_residual_selected` | observed minus nominal coverage against nominal coverage for MVE, QR, CMVE and CQR on the same six datasets, in panels (a) to (f), with a black dotted line at 0. The others (Ensemble, Dropout, Evidential) are miscalibrated so much that they only fit in `cal_selected`. Every method is drawn at the levels it has in `results/<scheme>/metrics_interval.csv` (those of the trained QR models, with no normal approximation): raw methods are dashed with open markers and conformalized ones solid with filled markers, in the color of their raw method, with the 95% confidence interval over the repeats as error bars. All the panels have the same range of the y axis, wide enough for every bar |
 | `coverage_<group>` | observed against nominal coverage of the uncalibrated methods: continuous dashed curves from (0, 0) to (1, 1) for the variance methods (central normal intervals, from the predictions), and open markers with error bars at the trained levels for QR, without a normal approximation and not joined to the corners (from `results/<scheme>/metrics_interval.csv`) |
@@ -563,10 +562,9 @@ about the same as the others', so they rank among the most confident molecules.
 
 The figures of the noise experiments (`noise_ga`, `noise_qm9_avg`, `error_curve`) are
 drawn from the controlled experiments (see below). Not drawn: the distribution of the
-antibiotic data (`stokes_dist`), whose code is not written yet, and, because the
-benchmark does not have their models, the comparison of mean and median quantile models
-(`CQR_average_median_*`, `CQR_error_dist*`, `CQR_avg_minus_median_diff*`,
-`distribution_agnostic_calibration_*`).
+antibiotic data (`stokes_dist`), whose code is not written yet. The benchmark does not
+select the miscoverage rate or compare the midpoint with a median model: the paper
+does not report either.
 
 ## Controlled experiments
 

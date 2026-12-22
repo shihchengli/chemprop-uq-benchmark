@@ -818,7 +818,7 @@ def drawn_curves(monkeypatch, name):
     monkeypatch.setattr(figures, "panel_curves", curves)
     monkeypatch.setattr(figures, "coverage_values", coverage)
     monkeypatch.setattr(figures, "conformalized_curve", lambda root, dataset, target, scheme: np.linspace(0.0, 1.0, len(figures.LEVELS)) + 0.01 * np.arange(3)[:, None])
-    monkeypatch.setattr(figures, "load_analysis", lambda root: {"sigma_alpha": 0.3173, "figure_alphas": [0.05, 0.1, 0.3173]})
+    monkeypatch.setattr(figures, "load_analysis", lambda root: {"sigma_alpha": 0.3173})
     monkeypatch.setattr(figures, "save", lambda fig, root, name, numbers, scheme: saved.append((fig, numbers)) or [])
     figures.draw_figure(Path("."), name, "cluster")
     return saved[0]
@@ -873,3 +873,14 @@ def test_the_coverage_curves_are_dashed_with_qr_as_open_markers_with_error_bars_
         assert to_hex(qr.lines[0].get_markerfacecolor()) == "#ffffff"
         (diagonal,) = diagonals(ax)
         assert diagonal.get_color() == "black" and diagonal.get_linestyle() == ":"
+
+
+# --- the selection of the miscoverage rate is not drawn any more ----------------------------------------
+
+
+def test_there_is_no_figure_of_cqr_at_every_level_and_no_setting_for_one():
+    from uqbench.metrics import load_analysis
+
+    assert not [name for name in FIGURES if name.endswith("_conformal")]
+    assert not hasattr(figures.Curves("rmse", "lower-N"), "levels") and not hasattr(figures, "level_label")
+    assert "figure_alphas" not in load_analysis(Path(__file__).resolve().parent.parent)

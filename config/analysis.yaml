@@ -12,7 +12,3 @@ sigma_alpha: 0.3173
 
 # Number of groups of molecules in the expected normalized calibration error.
 ence_bins: 50
-
-# Levels of CQR drawn in the figures `..._conformal` (those of the manuscript).
-# A level a dataset has no quantile model for is left out of its panel.
-figure_alphas: [0.3173, 0.1, 0.05]

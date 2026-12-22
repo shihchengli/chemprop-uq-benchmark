@@ -50,10 +50,6 @@ Kinds of figure
         and filled for CQR, with no band and not joined to the corners. In
         the other figures CQR is the only calibrated method, and solid. The
         diagonal of perfect calibration is black and dotted.
-    ``..._conformal``
-        The same two kinds for CQR at the levels of ``figure_alphas``
-        (``config/analysis.yaml``); a level that a dataset has no quantile
-        model for is left out of its panel.
     ``coverage_<group>``
         Coverage curves of the uncalibrated methods: the fraction of test
         values inside the interval against its nominal coverage. The variance
@@ -122,7 +118,6 @@ from .metrics import (
     mean_and_variance,
     normal_quantile,
     quantile_bounds,
-    quantile_levels,
     repeat_predictions,
     results_dir,
 )
@@ -225,7 +220,6 @@ class Curves:
 
     kind: str
     group: str
-    levels: bool = False  # CQR at every level, in place of the methods
     methods: tuple[str, ...] | None = None  # the methods drawn, if not the usual ones (see curve_labels)
     qr_levels: bool = False  # QR from its models, at the levels they were trained at (calibration curves only)
     conformal: tuple[str, ...] = ()  # calibrated methods added as solid lines; the others are then dashed (see CONFORMAL)
@@ -288,20 +282,12 @@ class Selected:
 FIGURES: dict[str, Curves | Coverage | Bars | Forest | Selected | str] = {
     "rmse_lower-N": Curves("rmse", "lower-N", columns=2),
     "cal_lower-N": Curves("cal", "lower-N", columns=2),
-    "rmse_lower-N_conformal": Curves("rmse", "lower-N", levels=True, columns=2),
-    "cal_lower-N_conformal": Curves("cal", "lower-N", levels=True, columns=2),
     "rmse_higher-N": Curves("rmse", "higher-N", methods=UNCALIBRATED, anchor=(0.35, 0.4)),
     "cal_higher-N": Curves("cal", "higher-N", methods=UNCALIBRATED, qr_levels=True, conformal=("CMVE", "CQR")),
-    "rmse_higher-N_conformal": Curves("rmse", "higher-N", levels=True, loc="upper right"),
-    "cal_higher-N_conformal": Curves("cal", "higher-N", levels=True, loc="upper left"),
     "rmse_tdc": Curves("rmse", "tdc", methods=UNCALIBRATED, loc="lower left"),
     "cal_tdc": Curves("cal", "tdc", methods=UNCALIBRATED, qr_levels=True, conformal=("CMVE", "CQR"), legend_row=True),
-    "rmse_tdc_conformal": Curves("rmse", "tdc", levels=True, loc="lower left"),
-    "cal_tdc_conformal": Curves("cal", "tdc", levels=True),
     "rmse_adme": Curves("rmse", "adme", loc="lower left", columns=3),
     "cal_adme": Curves("cal", "adme", anchor=(0.5, 0.45), columns=3),
-    "rmse_adme_conformal": Curves("rmse", "adme", levels=True, loc="lower left", columns=3),
-    "cal_adme_conformal": Curves("cal", "adme", levels=True, columns=3),
     "rmse_qm9_co_training": Curves("rmse", "qm9_co_training"),
     "cal_qm9_co_training": Curves("cal", "qm9_co_training", loc="upper left"),
     **{f"{measure}_1": Bars(measure, "1", 0.35) for measure in BAR_MEASURES},
@@ -353,10 +339,6 @@ def metric_table(name: str) -> str | None:
     if isinstance(figure, Selected):
         return "interval" if figure.kind in ("cal", "residual") else None  # QR at its trained levels; else the predictions
     return "interval" if isinstance(figure, Coverage) or (isinstance(figure, Curves) and figure.qr_levels) else None
-
-
-def level_label(alpha: float) -> str:
-    return f"CQR ($\\alpha$ = {alpha:g})"
 
 
 # --- what the methods give on the test molecules ---------------------------------------------
@@ -600,19 +582,13 @@ def curves_figure(root: Path, name: str, scheme: str) -> list[Path]:
     """Draw a figure of confidence or calibration curves."""
     figure = FIGURES[name]
     plt = use_original_style()
-    if figure.levels:
-        alphas = sorted(float(alpha) for alpha in load_analysis(root)["figure_alphas"])
-        levels = {level_label(alpha): alpha for alpha in alphas}
-        labels = tuple(levels)
-        colors = {label: f"C{position}" for position, label in enumerate(labels)}
-    else:
-        sigma_alpha = load_analysis(root)["sigma_alpha"]
-        levels = {"CQR": sigma_alpha, "QR": sigma_alpha}
-        styles = curve_styles(figure)
-        labels = tuple(styles)
-        colors = {label: style["color"] for label, style in styles.items()}
+    sigma_alpha = load_analysis(root)["sigma_alpha"]
+    levels = {"CQR": sigma_alpha, "QR": sigma_alpha}
+    styles = curve_styles(figure)
+    labels = tuple(styles)
+    colors = {label: style["color"] for label, style in styles.items()}
     x = CUTOFFS if figure.kind == "rmse" else LEVELS
-    at_levels = {} if figure.levels else level_methods(figure)
+    at_levels = level_methods(figure)
     coverage = coverage_values(root, figure.group, scheme, at_levels) if at_levels else None
     panels = GROUPS[figure.group]
     columns = min(len(panels), figure.columns)
@@ -622,15 +598,11 @@ def curves_figure(root: Path, name: str, scheme: str) -> list[Path]:
     for position, (title, dataset, target) in enumerate(panels):
         row, column = divmod(position, columns)
         ax = axes[row][column]
-        shown = labels
-        if figure.levels:  # only the levels this dataset has quantile models for
-            available = quantile_levels(load_predictions(root, dataset, 0, scheme))
-            shown = tuple(label for label in labels if levels[label] in available)
-        continuous = tuple(label for label in shown if label not in at_levels and label != "CMVE")
+        continuous = tuple(label for label in labels if label not in at_levels and label != "CMVE")
         curves = panel_curves(root, figure.kind, dataset, target, continuous, levels, scheme)
-        if "CMVE" in shown:
+        if "CMVE" in labels:
             curves["CMVE"] = conformalized_curve(root, dataset, target, scheme)
-        for label in shown:  # in the order of the legend
+        for label in labels:  # in the order of the legend
             if label in at_levels:  # markers with error bars at the levels of the models
                 points, values = trained_level_curve(coverage, title, label, ends=False)
                 draw_at_levels(ax, points, values, label, colors[label])
@@ -638,8 +610,7 @@ def curves_figure(root: Path, name: str, scheme: str) -> list[Path]:
             else:
                 points, values = x, curves[label]
                 mean, half_width = mean_and_interval(values)
-                style = {} if figure.levels else {"linestyle": styles[label]["linestyle"]}
-                ax.plot(points, mean, label=label, linewidth=2, color=colors[label], **style)
+                ax.plot(points, mean, label=label, linewidth=2, color=colors[label], linestyle=styles[label]["linestyle"])
                 ax.fill_between(points, mean - half_width, mean + half_width, alpha=0.3, edgecolor=None, color=colors[label])
             numbers.append(pd.DataFrame({"panel": title, "method": label, "x": points, "mean": mean, "half_width": half_width}))
         if row == rows - 1:
