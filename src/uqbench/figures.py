@@ -127,7 +127,7 @@ from .train import dataset_sizes, load_training
 FIGURES_DIR = Path("figures")
 # Raise this number when the figures change, so that the workflow (Snakefile)
 # draws them again.
-FORMAT = 3
+FORMAT = 4
 CUTOFFS = np.arange(0, 1, 0.02)
 LEVELS = np.arange(101) / 100
 CONFIDENCE = 0.95
@@ -188,6 +188,9 @@ BAR_MEASURES = {
 # The datasets of the forest plots, from the largest to the smallest (a test compares the order with the
 # numbers of data points in data/reports/cleanup_summary.csv).
 SIZE_ORDER = ("qm9_dipole", "enamine", "ld50", "qm7", "lipo", "hlm", "rlm", "ppbr", "mdr1_mdck_er", "solubility", "clearance", "delaney", "freesolv", "hppb", "rppb")  # fmt: skip
+# The nine datasets that the selected ones leave of the fifteen, for the Supporting Information, from the largest to the
+# smallest.
+GROUPS["other"] = sorted((panel for panel in BAR_GROUPS["all"] if panel not in GROUPS["selected"]), key=lambda panel: SIZE_ORDER.index(panel[1]))
 # The unit of the RMSE of each dataset. The error of a target that is a base-10 logarithm is in log units,
 # whatever the unit of the quantity inside the logarithm.
 LOG_UNITS = "log units"
@@ -313,6 +316,8 @@ FIGURES: dict[str, Curves | Coverage | Bars | Forest | Selected | str] = {
     "rmse_selected": Selected("rmse", size=(7.0, 4.5)),
     "cal_selected": Selected("cal", size=(7.0, 5.1)),  # taller, for square panels
     "cal_residual_selected": Selected("residual", size=(7.0, 4.5)),
+    "rmse_other": Selected("rmse", size=(7.0, 6.6), group="other"),  # the nine datasets of the Supporting Information
+    "cal_other": Selected("cal", size=(7.0, 7.6), group="other"),
 }
 
 

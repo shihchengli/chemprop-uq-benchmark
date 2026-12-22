@@ -526,7 +526,7 @@ def drawn_selected(monkeypatch, name):
     monkeypatch.setattr(figures, "panel_curves", curves)
     monkeypatch.setattr(figures, "conformalized_curve", conformalized)
     monkeypatch.setattr(figures, "coverage_values", coverage)
-    monkeypatch.setattr(figures, "dataset_sizes", lambda root: {"enamine": 49699, "ld50": 7342, "lipo": 4200, "solubility": 2173, "clearance": 1245, "freesolv": 642})
+    monkeypatch.setattr(figures, "dataset_sizes", lambda root: {"enamine": 49699, "ld50": 7342, "lipo": 4200, "solubility": 2173, "clearance": 1245, "freesolv": 642} | {dataset: 1000 + position for position, dataset in enumerate(figures.SIZE_ORDER) if dataset not in ("enamine", "ld50", "lipo", "solubility", "clearance", "freesolv")})
     monkeypatch.setattr(figures, "load_analysis", lambda root: {"sigma_alpha": 0.3173})
     monkeypatch.setattr(figures, "save", lambda fig, root, name, numbers, scheme: saved.append((fig, numbers)) or [])
     figures.use_original_style()
@@ -885,3 +885,26 @@ def test_there_is_no_figure_of_cqr_at_every_level_and_no_setting_for_one():
     assert not [name for name in FIGURES if name.endswith("_conformal")]
     assert not hasattr(figures.Curves("rmse", "lower-N"), "levels") and not hasattr(figures, "level_label")
     assert "figure_alphas" not in load_analysis(Path(__file__).resolve().parent.parent)
+
+
+# --- the other nine datasets, for the Supporting Information -------------------------------------------
+
+
+def test_the_other_datasets_are_the_nine_that_the_selected_ones_leave_of_the_fifteen_from_the_largest_to_the_smallest():
+    other = [dataset for _, dataset, _ in figures.GROUPS["other"]]
+    selected = [dataset for _, dataset, _ in figures.GROUPS["selected"]]
+    assert len(other) == 9 and not set(other) & set(selected)
+    assert set(other) | set(selected) == set(figures.SIZE_ORDER)  # the 15 of the benchmark
+    assert other == sorted(other, key=figures.SIZE_ORDER.index)
+    assert [title for title, _, _ in figures.GROUPS["other"]][:2] == ["QM9", "QM7"]
+
+
+@pytest.mark.parametrize("name", ["rmse_other", "cal_other"])
+def test_the_curves_of_the_other_datasets_are_a_grid_of_three_by_three_in_the_style_of_the_selected_ones(monkeypatch, name):
+    fig, numbers, requests = drawn_selected(monkeypatch, name)
+    assert fig.axes[0].get_subplotspec().get_gridspec().get_geometry() == (3, 3) and len(fig.axes) == 9
+    assert [ax.get_title(loc="left")[:3] for ax in fig.axes] == [f"({letter})" for letter in "abcdefghi"]
+    assert [request[1] for request in requests if request[0] in ("rmse", "cal")] == [dataset for _, dataset, _ in figures.GROUPS["other"]]
+    assert set(numbers["panel"]) == {title for title, _, _ in figures.GROUPS["other"]}
+    assert figures.figure_datasets(name) == [dataset for _, dataset, _ in figures.GROUPS["other"]] and figures.reads_predictions(name)
+    assert fig.get_size_inches()[0] == 7.0
