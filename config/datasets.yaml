@@ -85,18 +85,65 @@ sources:
     filename: groupadditivity_h298.zip
     sha256: e0eb2321e27f4ccf59bde9f813288570cbfb83d4fbdc6c727d8c65fb5977ffc0
 
-  # Antibiotic screening (Stokes et al., Cell 2020, 180, 688): growth
-  # inhibition of Escherichia coli by 2,335 molecules (OD600, lower is more
-  # inhibition), the training set of the virtual screening, and the 162
-  # molecules of the Broad Drug Repurposing Hub with measured OD600 that serve
-  # as its discovery set. Both files are kept in the repository, as they were
-  # given to the study of the manuscript (the columns are unchanged).
+  # Antibiotic screening (Stokes et al., Cell 2020, 180, 688; doi
+  # 10.1016/j.cell.2020.01.021): growth inhibition of Escherichia coli by 2,335
+  # molecules (OD600, lower is more inhibition), the training set of the
+  # virtual screening, and the 162 molecules of the Broad Drug Repurposing Hub
+  # with measured OD600 that serve as its discovery set. Both files are kept in
+  # the repository and are extracts of the supplementary tables of the paper:
+  # Table S1B (every row) and Table S2B (the rows with a measured
+  # Mean_Inhibition), checked by `uqbench verify-stokes` against the workbooks
+  # below. S2B ranks 4,496 Hub molecules by the prediction score of the model
+  # of the paper: the 162 are the 99 best ranked (ranks 1 to 103) and the 63
+  # worst ranked (rank 4,434 and below), so they are not a random sample. Their
+  # structures are also those of the Hub release below (`uqbench verify-hub`).
   stokes_ecoli:
     path: data/external/stokes_ecoli_growth_inhibition.csv
     sha256: 03b26d474d0f5135921793b93542be54b8ba80ed1d50fc87f2c594517fe36f78
+    supplement:
+      source: stokes_supplement_tables_1
+      sheet: S1B
+      header: 2  # the row of the column names
+      numbers: {Mean_Inhibition: 1.0e-12}
   broad_discovery:
     path: data/external/broad_drug_repurposing_hub_162.csv
     sha256: 74d0b9149d440b35256aa8460309effdedecc3f878dcb03085b008e7dc21ac32
+    supplement:
+      source: stokes_supplement_tables_2
+      sheet: S2B
+      header: 2
+      keep_filled: Mean_Inhibition  # the Hub molecules that were measured
+      numbers: {Mean_Inhibition: 1.0e-12, "ClinTox (low = less predicted toxicity)": 1.0e-7}
+    hub:
+      source: repurposing_hub_samples_20180907
+      id: Broad_ID
+      smiles: SMILES
+  # The supplementary workbooks of the paper (Tables S1 and S2), placed by hand:
+  # the publisher does not let scripts download them. Only `verify-stokes`
+  # needs them.
+  stokes_supplement_tables_1:
+    filename: 1-s2.0-S0092867420301021-mmc1.xlsx
+    sha256: a75e9546c5af35c6eee29bbaa0a9e36fe97cb346b3f2c614e590d31962410a31
+    manual: >-
+      Download "Table S1" (mmc1.xlsx) from the Supplemental Information of
+      https://doi.org/10.1016/j.cell.2020.01.021 with a browser, and save it as
+      data/raw/1-s2.0-S0092867420301021-mmc1.xlsx.
+  stokes_supplement_tables_2:
+    filename: 1-s2.0-S0092867420301021-mmc2.xlsx
+    sha256: b51b63da28d4f3f41a03b2502f31c8ec22c0cb21fab089db67ffef708487f653
+    manual: >-
+      Download "Table S2" (mmc2.xlsx) from the Supplemental Information of
+      https://doi.org/10.1016/j.cell.2020.01.021 with a browser, and save it as
+      data/raw/1-s2.0-S0092867420301021-mmc2.xlsx.
+  # Broad Drug Repurposing Hub, sample annotation of 2018-09-07 (identifiers
+  # and structures of the samples), from the download page
+  # https://repo-hub.broadinstitute.org/repurposing#download-data. Later
+  # releases do not reproduce the 162 molecules: those of 2020-03-24 and
+  # 2024-06-10 lack 20 of the identifiers and give another structure for 71.
+  repurposing_hub_samples_20180907:
+    url: https://s3.amazonaws.com/data.clue.io/repurposing/downloads/repurposing_samples_20180907.txt
+    filename: repurposing_samples_20180907.txt
+    sha256: 30d26fb28b2b65cf0f708ae6e1c888c1176aa8b8615e9b7150fd1f1df35cd87c
 
 # Each dataset: `source`, the SMILES column, and `targets` mapping the output
 # column name to the column name in the raw file. Optional `filters` keep only

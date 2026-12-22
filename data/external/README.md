@@ -32,3 +32,25 @@ re-derives the extract from ChEMBL and compares it byte for byte. It uses the
 ChEMBL web API, and refuses to if the API is serving a release other than 37.
 In that case `uv run uqbench verify-chembl --from-dump` checks against the
 archived ChEMBL 37 SQLite dump (a 5.8 GB download).
+
+## `stokes_ecoli_growth_inhibition.csv` and `broad_drug_repurposing_hub_162.csv`
+
+Extracts of the supplementary tables of Stokes et al., *A Deep Learning Approach to Antibiotic
+Discovery*, Cell 2020, 180, 688
+([doi:10.1016/j.cell.2020.01.021](https://doi.org/10.1016/j.cell.2020.01.021)):
+
+- `stokes_ecoli_growth_inhibition.csv`: Table S1B, the 2,335 molecules with the growth inhibition
+  of *Escherichia coli* (`Mean_Inhibition`, OD600) used to train the model of the paper. Every row,
+  with the columns in another order.
+- `broad_drug_repurposing_hub_162.csv`: the 162 rows of Table S2B (Drug Repurposing Hub molecules
+  ranked by the prediction score of that model) that have a measured `Mean_Inhibition`, with the
+  Hub identifier and structure and the `ClinTox` column of the table. The structures are those of
+  the Hub's sample annotation of 2018-09-07.
+
+`uv run uqbench verify-stokes` rebuilds both files from the supplementary workbooks and compares
+them cell by cell, and `uv run uqbench verify-hub` checks the structures against the Hub (see the
+main README). Numbers agree to 1e-12 (`Mean_Inhibition`) and 1e-7 (`ClinTox`), which is what the
+files and the workbooks differ by in how the digits are written.
+
+**License.** The terms under which the supplementary tables of the paper may be redistributed have
+not been checked. The workbooks themselves are not in the repository.

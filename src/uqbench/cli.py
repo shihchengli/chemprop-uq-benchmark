@@ -117,6 +117,13 @@ def main(argv: list[str] | None = None) -> None:
         help="use the archived database dump of the pinned release (several GB) instead of the web API",
     )
 
+    commands.add_parser(
+        "verify-stokes", help="check the antibiotic data files kept in the repository against the supplementary tables of the paper"
+    )
+    commands.add_parser(
+        "verify-hub", help="check the Broad molecules kept in the repository against the Drug Repurposing Hub file"
+    )
+
     args = parser.parse_args(argv)
     if args.command == "fetch":
         from .fetch import fetch_all
@@ -211,6 +218,14 @@ def main(argv: list[str] | None = None) -> None:
         update_noise_tables(args.root, args.manuscript, args.write)
     elif args.command == "verify-chembl":
         sys.exit(verify_chembl(args.root, args.from_dump))
+    elif args.command == "verify-stokes":
+        from .supplement import verify_stokes
+
+        sys.exit(verify_stokes(args.root))
+    elif args.command == "verify-hub":
+        from .hub import verify_hub
+
+        sys.exit(verify_hub(args.root))
 
 
 def verify_chembl(root: Path, from_dump: bool) -> int:

@@ -226,6 +226,29 @@ uv run uqbench verify-chembl              # web API; refused unless it serves Ch
 uv run uqbench verify-chembl --from-dump  # archived ChEMBL 37 database dump (5.8 GB)
 ```
 
+### Antibiotic screening data
+
+The two files of the antibiotic screening, kept in [`data/external/`](data/external/README.md),
+are extracts of the supplementary tables of Stokes et al., Cell 2020
+([doi:10.1016/j.cell.2020.01.021](https://doi.org/10.1016/j.cell.2020.01.021)): the training set is
+Table S1B (every row), and the discovery set is the rows of Table S2B that have a measured
+OD600. To check them against the tables:
+
+```bash
+# the publisher does not let scripts download the tables: save "Table S1" and "Table S2" from the
+# Supplemental Information of the paper in data/raw/ (the exact names are in config/datasets.yaml)
+uv run uqbench verify-stokes   # rebuild both files from the workbooks and compare, cell by cell
+uv run uqbench verify-hub      # the structures of the 162 Broad molecules against the Drug Repurposing Hub
+```
+
+The Hub file (sample annotation of 2018-09-07) is a pinned source that `uqbench fetch`
+downloads. Without the workbooks, `uqbench fetch` says which ones are missing, and every other
+command works: only `verify-stokes` needs them.
+
+The 162 discovery molecules are not a random sample of the Hub. Table S2B ranks 4,496 Hub molecules
+by the prediction score of the model of the paper: 99 of the 162 are among the best ranked (ranks 1
+to 103; 51 of them are hits, OD600 below 0.2) and 63 among the worst (rank 4,434 and below; 2 hits).
+
 ## Stage 2: data splitting
 
 ```bash
