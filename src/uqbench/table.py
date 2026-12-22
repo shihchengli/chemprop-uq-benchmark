@@ -1,7 +1,9 @@
 """Keep the dataset table of the manuscript in step with the cleaned datasets.
 
 For each row listed in ``config/table.yaml``, the number of tasks is taken from
-``config/datasets.yaml`` and the number of data points (rows) from the cleanup report.
+``config/datasets.yaml`` and the number of data points (rows) from the cleanup report; a row that names a scenario
+(``used_by``) counts the molecules that scenario uses (training, validation, calibration and test), which can be
+fewer than the cleaned rows.
 A description or reference given in ``config/table.yaml`` replaces the cell of
 the manuscript. Anything after the number in the data-points cell (a table
 note mark, for instance) is kept, and so are all other rows and all other text.
@@ -15,6 +17,7 @@ import yaml
 
 from .clean import recorded_rows
 from .config import load_config
+from .scenarios import scenario_data
 
 TABLE_CONFIG = Path("config") / "table.yaml"
 CELLS = ("name", "description", "tasks", "count", "reference")
@@ -37,7 +40,10 @@ def table_rows(root: Path) -> tuple[str, dict[str, dict]]:
         if dataset not in recorded:
             raise ValueError(f"{name}: dataset '{dataset}' is not in the cleanup report")
         rows[name] = {key: row[key] for key in ("description", "reference") if key in row}
-        rows[name] |= {"tasks": str(len(datasets[dataset]["targets"])), "count": f"{recorded[dataset]['data_points']:,}"}
+        count = recorded[dataset]["data_points"]
+        if "used_by" in row:
+            count = int((scenario_data(root, row["used_by"])[0]["role"] != "").sum())
+        rows[name] |= {"tasks": str(len(datasets[dataset]["targets"])), "count": f"{count:,}"}
     return table["label"], rows
 
 

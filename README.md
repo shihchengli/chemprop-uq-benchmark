@@ -493,7 +493,8 @@ uv run uqbench table path/to/main.tex --write   # update the file
 ```
 
 `table` sets the number of tasks and of data points in the manuscript's dataset
-table from the cleaned data. The rows it manages, and the descriptions and
+table from the cleaned data (for Enthalpy+Noise, from the molecules the controlled
+experiments use, `used_by` in the configuration). The rows it manages, and the descriptions and
 references that changed with the cleanup, are listed in
 [`config/table.yaml`](config/table.yaml).
 
