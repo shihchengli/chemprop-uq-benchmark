@@ -647,3 +647,13 @@ def test_raw_methods_have_filled_markers_on_dashed_lines_and_conformalized_ones_
         assert (handle.get_markerfacecolor() == figures.FOREST_COLORS[base]) == raw
     assert len(fig.axes[0].containers) == 4  # an error bar per method
 
+
+# --- the axes of the figures of the selected datasets are boxed, as in the original figures ----------------
+
+
+def test_the_panels_of_the_selected_figures_are_boxed_as_in_the_original_figures(monkeypatch):
+    drawn = [drawn_selected(monkeypatch, "rmse_selected")[0], drawn_selected(monkeypatch, "cal_selected")[0], drawn_residuals(monkeypatch)[0]]
+    for fig in drawn:
+        for ax in fig.axes:
+            assert all(spine.get_visible() for spine in ax.spines.values())  # the forest plots are open; these are not
+

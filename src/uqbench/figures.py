@@ -460,6 +460,10 @@ def interval_ends(values) -> tuple[float, float]:
 # --- drawing -----------------------------------------------------------------------------------
 
 
+# The panels of the figures of the selected datasets are boxed, as in the original figures (the forest plots are open).
+BOXED = {"axes.spines.top": True, "axes.spines.right": True}
+
+
 def use_original_style():
     """Set the style of the original notebooks. Return the pyplot module."""
     import matplotlib
@@ -1053,7 +1057,7 @@ def selected_figure(root: Path, name: str, scheme: str) -> list[Path]:
     numbers = []
     with plt.rc_context():  # the style ends with the figure
         matplotlib.rcdefaults()
-        plt.rcParams.update(FOREST_STYLE)
+        plt.rcParams.update(FOREST_STYLE | BOXED)
         rows = int(np.ceil(len(panels) / figure.columns))
         fig, axes = plt.subplots(rows, figure.columns, figsize=figure.size, sharex=True, sharey=figure.kind == "cal", squeeze=False)
         for position, (ax, (title, dataset, target)) in enumerate(zip(axes.ravel(), panels)):
@@ -1128,7 +1132,7 @@ def residual_figure(root: Path, name: str, scheme: str) -> list[Path]:
     numbers = []
     with plt.rc_context():  # the style ends with the figure
         matplotlib.rcdefaults()
-        plt.rcParams.update(FOREST_STYLE)
+        plt.rcParams.update(FOREST_STYLE | BOXED)
         rows = int(np.ceil(len(panels) / figure.columns))
         fig, axes = plt.subplots(rows, figure.columns, figsize=figure.size, sharex=True, sharey=True, squeeze=False)
         for position, (ax, (title, dataset, _)) in enumerate(zip(axes.ravel(), panels)):
