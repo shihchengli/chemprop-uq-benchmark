@@ -47,12 +47,13 @@ def assign_roles(frame: pd.DataFrame, spec: dict) -> pd.Series:
     number, or a fraction of the eligible ones), of which ``val_fraction`` are
     for validation. The calibration set has an eighth of the training and
     validation molecules, as in the benchmark (10% of the data points, with 70%
-    for training and 10% for validation), and comes from ``cal_pool``: the
+    for training and 10% for validation; ``eighth``), as many as the validation
+    set (``val``) or a given number, and comes from ``cal_pool``: the
     eligible molecules that are left (``eligible``) or the ineligible ones
     (``ineligible``). The test set is every molecule that is left, ineligible
     ones included when the calibration set is drawn from the eligible ones, or
-    ``test_size`` of them at random (``eighth``: as many as the calibration set, which gives the 7:1:1:1 proportions
-    of the benchmark; the first ones of the same random order, so that a smaller test set is a subset of a larger one). The draws depend on the ids and the
+    ``test_size`` of them at random (``cal``: as many as the calibration set; the first ones of the same random order,
+    so that a smaller test set is a subset of a larger one). The draws depend on the ids and the
     ``seed``, not on the order of the rows.
     """
     ids = frame["id"].to_numpy()
@@ -66,7 +67,7 @@ def assign_roles(frame: pd.DataFrame, spec: dict) -> pd.Series:
     if n_train_val > len(inside):
         raise ValueError(f"the pool has {len(inside)} molecules, fewer than the {n_train_val} to train and validate on")
     n_val = round(n_train_val * spec["val_fraction"])
-    n_cal = n_train_val // 8 if spec["cal"] == "eighth" else spec["cal"]
+    n_cal = {"eighth": n_train_val // 8, "val": n_val}.get(spec["cal"], spec["cal"])
     roles = np.full(len(frame), "", dtype=object)
     roles[inside[:n_val]] = "val"
     roles[inside[n_val:n_train_val]] = "train"
@@ -80,7 +81,7 @@ def assign_roles(frame: pd.DataFrame, spec: dict) -> pd.Series:
     if len(calibration) < n_cal:
         raise ValueError(f"only {len(calibration)} molecules are left for a calibration set of {n_cal}")
     if spec.get("test_size"):
-        n_test = n_cal if spec["test_size"] == "eighth" else spec["test_size"]
+        n_test = n_cal if spec["test_size"] == "cal" else spec["test_size"]
         testing = rng.permutation(testing)[:n_test]
     roles[calibration] = "cal"
     roles[testing] = "test"
