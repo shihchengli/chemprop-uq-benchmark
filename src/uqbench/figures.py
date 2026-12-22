@@ -1080,7 +1080,8 @@ def selected_figure(root: Path, name: str, scheme: str) -> list[Path]:
                 ax.set_ylim(0, 1)
                 ax.set_aspect("equal")
             else:
-                ax.set_xlim(0, CUTOFFS[-1])
+                ax.set_xlim(0, 1)  # the curves stop at 0.98, the last cutoff
+                ax.set_xticks([0, 0.2, 0.4, 0.6, 0.8, 1.0])
         for ax in axes[-1]:
             ax.set_xlabel("Confidence percentile" if figure.kind == "rmse" else "Nominal coverage")
         for ax in axes[:, 0]:

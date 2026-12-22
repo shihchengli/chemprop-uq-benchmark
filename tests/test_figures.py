@@ -662,3 +662,10 @@ def test_the_axes_of_the_calibration_curves_are_named_as_the_coverage_they_show(
     fig, _, _ = drawn_selected(monkeypatch, "cal_selected")  # the fraction inside a central interval, as in the residual figure
     assert [ax.get_xlabel() for ax in fig.axes] == ["", "", "", *["Nominal coverage"] * 3]
     assert [ax.get_ylabel() for ax in fig.axes] == ["Observed coverage", "", "", "Observed coverage", "", ""]
+
+
+def test_the_confidence_curves_of_the_selected_datasets_span_the_whole_confidence_percentile_axis(monkeypatch):
+    fig, _, _ = drawn_selected(monkeypatch, "rmse_selected")
+    for ax in fig.axes:
+        assert ax.get_xlim() == (0.0, 1.0)  # the curves stop at 0.98, the axis goes to 1.0
+        assert list(ax.get_xticks()) == pytest.approx([0.0, 0.2, 0.4, 0.6, 0.8, 1.0])

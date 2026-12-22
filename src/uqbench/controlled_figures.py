@@ -17,6 +17,13 @@
     The same by bin for noise on all molecules, noise on the molecules with a
     nitrogen atom, and training on molecules without nitrogen.
 
+``error-curve-qm9``, ``noise-qm9-avg``, ``noise-qm9-scatter``
+    The figures of the notebooks of the manuscript for the QM9 scenarios, drawn from the CQR prediction and its standard
+    deviation (the notebooks plotted the variance): the confidence curves of three scenarios of noise and domain
+    shift (Figure 3), the mean absolute error and the mean standard deviation by number of heavy atoms and by bin of the
+    enthalpy (Figure 2), and the absolute error of every test molecule against its size or enthalpy and against its
+    standard deviation.
+
 Bins with fewer than ``MIN_BIN`` molecules are left out of the curves. The
 enthalpy is in Hartree, as in the models. Figures are written to
 ``figures/controlled/`` as PDF, PNG and SVG, with their numbers as CSV.
@@ -30,7 +37,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .figures import FOREST_COLORS, FOREST_STYLE, load_predictions, quantile_outputs, save
+from .figures import BOXED, CUTOFFS, FOREST_COLORS, FOREST_STYLE, confidence_curve, load_predictions, quantile_outputs, save
 from .metrics import quantile_levels
 from .scenarios import SCHEME
 from .store import PredictionError
@@ -74,6 +81,16 @@ CONTROLLED_FIGURES = {
     "error-curve": ControlledFigure(
         "bins", ("qm9_noise5", "qm9_noise5_nitrogen", "nitrogen_free_h298"),
         ("Noise on all molecules", "Noise on molecules with nitrogen", "Trained without nitrogen"), (7.0, 3.0), "Ha",
+    ),  # fmt: skip
+    "error-curve-qm9": ControlledFigure(
+        "confidence", ("qm9_noise5", "qm9_noise5_nitrogen", "nitrogen_free_h298"),
+        ("Noise added to all molecules", "Noise added to N-containing only", "No added noise, trained on N-free only"), (3.0, 2.6), "Ha",
+    ),  # fmt: skip
+    "noise-qm9-avg": ControlledFigure(
+        "averages", ("heavy_atoms_h298", "values_split_h298"), ("", ""), (5.0, 2.4), "Ha",
+    ),  # fmt: skip
+    "noise-qm9-scatter": ControlledFigure(
+        "scatter", ("heavy_atoms_h298", "values_split_h298"), ("", ""), (7.0, 7.0), "Ha",
     ),  # fmt: skip
 }
 
@@ -216,9 +233,164 @@ def parity_figure(root: Path, name: str) -> list[Path]:
         return save(fig, root, name, numbers, SCHEME)
 
 
+# --- the figures of the notebooks of the manuscript, for the QM9 scenarios ---------------------------------
+# They are the confidence curves of the three scenarios of Section "Interplay between Aleatoric and Epistemic
+# Uncertainty" and the figures of the domain shift. The ranking and the uncertainty are those of CQR at the level of one
+# standard deviation. The notebooks plotted the variance as "uncertainty"; these figures plot the standard deviation.
+
+THRESHOLD = -350.0  # the enthalpy that separates the training and the test domain of the values split
+HEAVY_LIMIT = 6  # molecules with up to 6 heavy atoms are outside the training domain of the heavy-atoms split
+BIN_WIDTH = 30.0  # the width of the bins of the enthalpy in the averages figure
+
+
+def cqr_points(table: pd.DataFrame) -> pd.DataFrame:
+    """Return the test molecules with ``prediction`` and ``sigma`` (the standard deviation) of CQR at the widest level.
+
+    ``y`` is the label the models were evaluated with, ``error`` the absolute error of the prediction and ``heavy_atoms``
+    the number of heavy atoms. The rows keep their index in ``table``.
+    """
+    alpha = quantile_levels(table)[0]
+    midpoint, variance = quantile_outputs(table, (table["subset"] == 0).to_numpy(), alpha)["CQR"]
+    points = pd.DataFrame({"y": table["y"], "prediction": midpoint, "sigma": np.sqrt(variance), "heavy_atoms": table["heavy_atoms"].astype(float)})
+    points["error"] = (points["prediction"] - points["y"]).abs()
+    return points[(table["subset"] == 1).to_numpy()]
+
+
+def confidence_values(root: Path, figure: ControlledFigure) -> pd.DataFrame:
+    """Return the RMSE of the molecules kept at each confidence percentile for every scenario of ``figure``."""
+    rows = []
+    for scenario, title in zip(figure.scenarios, figure.titles):
+        points = cqr_points(load_predictions(root, scenario, 0, SCHEME))
+        rmse = confidence_curve(points["y"].to_numpy(), points["prediction"].to_numpy(), points["sigma"].to_numpy())
+        rows.append(pd.DataFrame({"curve": title, "x": CUTOFFS, "rmse": rmse}))
+    return pd.concat(rows, ignore_index=True)
+
+
+def confidence_figure(root: Path, name: str) -> list[Path]:
+    """Draw the confidence curves of the three scenarios of noise and domain shift in one panel."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    figure = CONTROLLED_FIGURES[name]
+    numbers = confidence_values(root, figure)
+    with plt.rc_context():
+        matplotlib.rcdefaults()
+        plt.rcParams.update(FOREST_STYLE | BOXED)
+        fig, ax = plt.subplots(figsize=figure.size)
+        for i, title in enumerate(figure.titles):
+            part = numbers[numbers["curve"] == title]
+            ax.plot(part["x"], part["rmse"], color=f"C{i}", label=title)
+        ax.set_xlabel("Confidence percentile")
+        ax.set_ylabel(f"RMSE ({figure.unit})")
+        ax.set_title("QM9 Enthalpy", fontweight="bold")
+        ax.set_xlim(0, 1)  # the curves stop at 0.98, the last cutoff
+        ax.set_xticks([0, 0.2, 0.4, 0.6, 0.8, 1.0])
+        ax.legend(loc="center left")
+        return save(fig, root, name, numbers, SCHEME)
+
+
+def average_series(points: pd.DataFrame, x: pd.Series, inside: pd.Series, labels: tuple[str, str], keep: int) -> pd.DataFrame:
+    """Return the mean and standard deviation of the error and of sigma by value of ``x``, for ``inside`` and outside the domain.
+
+    A value of ``x`` with fewer than ``keep`` molecules is left out, since it has no standard deviation.
+    """
+    rows = []
+    for part, label in ((inside, labels[0]), (~inside, labels[1])):
+        group = points[part.to_numpy()].groupby(x[part])
+        count = group.size()
+        for column, kind in (("error", "MAE"), ("sigma", "mean σ")):
+            summary = group[column].agg(["mean", "std"]).assign(n=count)
+            summary = summary[summary["n"] >= keep]
+            rows.append(summary.rename_axis("x").reset_index().assign(series=f"{label}: {kind}"))
+    return pd.concat(rows, ignore_index=True)[["series", "x", "mean", "std", "n"]]
+
+
+def average_values(root: Path, figure: ControlledFigure) -> pd.DataFrame:
+    """Return the averages by number of heavy atoms and by bin of the enthalpy."""
+    heavy_scenario, values_scenario = figure.scenarios
+    heavy = cqr_points(load_predictions(root, heavy_scenario, 0, SCHEME))
+    low = heavy["heavy_atoms"] <= HEAVY_LIMIT
+    left = average_series(heavy, heavy["heavy_atoms"], low, ("1-6 heavy atoms", "7-9 heavy atoms"), keep=1).assign(panel="heavy atoms")
+    values = cqr_points(load_predictions(root, values_scenario, 0, SCHEME))
+    centre = np.round(values["y"] / BIN_WIDTH) * BIN_WIDTH
+    above = centre >= THRESHOLD
+    right = average_series(values, centre, above, ("H298 > -350 Ha", "H298 < -350 Ha"), keep=2).assign(panel="enthalpy")
+    return pd.concat([left, right], ignore_index=True)[["panel", "series", "x", "mean", "std", "n"]]
+
+
+def averages_figure(root: Path, name: str) -> list[Path]:
+    """Draw the mean absolute error and the mean standard deviation by number of heavy atoms and by bin of the enthalpy."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    figure = CONTROLLED_FIGURES[name]
+    numbers = average_values(root, figure)
+    colors = {kind: matplotlib.colormaps["tab10"](i) for kind, i in (("0", 0), ("1", 1), ("2", 2), ("3", 3))}
+    order = {  # the colors of the notebooks: blue and orange for the error, green and red for the uncertainty
+        "1-6 heavy atoms: MAE": 0, "1-6 heavy atoms: mean σ": 2, "7-9 heavy atoms: MAE": 1, "7-9 heavy atoms: mean σ": 3,
+        "H298 > -350 Ha: MAE": 0, "H298 > -350 Ha: mean σ": 2, "H298 < -350 Ha: MAE": 1, "H298 < -350 Ha: mean σ": 3,
+    }  # fmt: skip
+    with plt.rc_context():
+        matplotlib.rcdefaults()
+        plt.rcParams.update(FOREST_STYLE | BOXED)
+        fig, axes = plt.subplots(1, 2, figsize=figure.size)
+        for ax, panel, xlabel in zip(axes, ("heavy atoms", "enthalpy"), ("Number of heavy atoms", f"True H298 ({figure.unit})")):
+            for series, color in order.items():
+                part = numbers[(numbers["panel"] == panel) & (numbers["series"] == series)]
+                if part.empty:
+                    continue
+                label = series if panel == "heavy atoms" else series.replace("H298", "$\\mathrm{H}_{298}$").replace("-", "\N{MINUS SIGN}")
+                ax.errorbar(part["x"], part["mean"], yerr=part["std"], ls="", marker="o", capsize=2, markerfacecolor="none", color=colors[str(color)], label=label)
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel(f"MAE or mean standard deviation ({figure.unit})")
+            ax.legend(loc="upper right" if panel == "heavy atoms" else "upper left")
+        return save(fig, root, name, numbers, SCHEME)
+
+
+def scatter_figure(root: Path, name: str) -> list[Path]:
+    """Draw the absolute error of every test molecule against its size or enthalpy and against its standard deviation."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    figure = CONTROLLED_FIGURES[name]
+    heavy_scenario, values_scenario = figure.scenarios
+    heavy = cqr_points(load_predictions(root, heavy_scenario, 0, SCHEME))
+    values = cqr_points(load_predictions(root, values_scenario, 0, SCHEME))
+    numbers = pd.concat([heavy.assign(scenario=heavy_scenario), values.assign(scenario=values_scenario)])[["scenario", "y", "heavy_atoms", "sigma", "error"]]
+    colors = matplotlib.colormaps["inferno"]([1 / 3, 2 / 3])
+    unit = figure.unit
+    with plt.rc_context():
+        matplotlib.rcdefaults()
+        plt.rcParams.update(FOREST_STYLE | BOXED)
+        fig, axes = plt.subplots(2, 2, figsize=figure.size)
+        panels = (
+            (axes[0, 0], heavy, "heavy_atoms", heavy["heavy_atoms"] <= HEAVY_LIMIT, ("test #1-6", "test #7-9"), "Number of heavy atoms"),
+            (axes[0, 1], values, "y", values["y"] >= THRESHOLD, (f"test H298 > -350 {unit}", f"test H298 < -350 {unit}"), f"True H298 ({unit})"),
+            (axes[1, 0], heavy, "sigma", heavy["heavy_atoms"] <= HEAVY_LIMIT, ("test #1-6", "test #7-9"), f"Predicted standard deviation ({unit})"),
+            (axes[1, 1], values, "sigma", values["y"] >= THRESHOLD, (f"test H298 > -350 {unit}", f"test H298 < -350 {unit}"), f"Predicted standard deviation ({unit})"),
+        )  # fmt: skip
+        for ax, points, column, first, labels, xlabel in panels:
+            for part, color, label in ((first, colors[0], labels[0]), (~first, colors[1], labels[1])):
+                ax.scatter(points[column][part], points["error"][part], label=label, color=color, alpha=0.5, rasterized=True)
+            ax.set_xlabel(xlabel)
+            ax.legend()
+        for ax in axes[:, 0]:
+            ax.set_ylabel(f"Absolute error ({unit})")
+        return save(fig, root, name, numbers, SCHEME)
+
+
 def draw_controlled(root: Path, name: str) -> list[Path]:
     """Draw one figure of the controlled experiments. Return the files written."""
-    kinds = {"noise": noise_figure, "parity": parity_figure, "bins": bins_figure}
+    kinds = {
+        "noise": noise_figure, "parity": parity_figure, "bins": bins_figure,
+        "confidence": confidence_figure, "averages": averages_figure, "scatter": scatter_figure,
+    }  # fmt: skip
     return kinds[CONTROLLED_FIGURES[name].kind](root, name)
 
 
