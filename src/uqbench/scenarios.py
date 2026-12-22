@@ -51,7 +51,8 @@ def assign_roles(frame: pd.DataFrame, spec: dict) -> pd.Series:
     eligible molecules that are left (``eligible``) or the ineligible ones
     (``ineligible``). The test set is every molecule that is left, ineligible
     ones included when the calibration set is drawn from the eligible ones, or
-    ``test_size`` of them at random. The draws depend on the ids and the
+    ``test_size`` of them at random (``eighth``: as many as the calibration set, which gives the 7:1:1:1 proportions
+    of the benchmark; the first ones of the same random order, so that a smaller test set is a subset of a larger one). The draws depend on the ids and the
     ``seed``, not on the order of the rows.
     """
     ids = frame["id"].to_numpy()
@@ -79,7 +80,8 @@ def assign_roles(frame: pd.DataFrame, spec: dict) -> pd.Series:
     if len(calibration) < n_cal:
         raise ValueError(f"only {len(calibration)} molecules are left for a calibration set of {n_cal}")
     if spec.get("test_size"):
-        testing = rng.permutation(testing)[: spec["test_size"]]
+        n_test = n_cal if spec["test_size"] == "eighth" else spec["test_size"]
+        testing = rng.permutation(testing)[:n_test]
     roles[calibration] = "cal"
     roles[testing] = "test"
     return pd.Series(roles, index=frame.index)

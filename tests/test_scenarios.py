@@ -58,6 +58,23 @@ def test_group_one_trains_on_the_pool_and_calibrates_and_tests_on_the_other_file
     assert (result[~table["eligible"].to_numpy()].isin(["cal", "test", ""])).all()
 
 
+def test_a_test_set_of_an_eighth_has_as_many_molecules_as_the_calibration_set():
+    table = frame(80, 300)
+    spec = {"train_val": 1.0, "val_fraction": 0.2, "cal": "eighth", "cal_pool": "ineligible", "test_size": "eighth", "seed": 2}
+    result = roles(table, spec)
+    assert result.value_counts().to_dict() == {"train": 64, "val": 16, "cal": 10, "test": 10, "": 280}  # 7:1:1:1 as in the benchmark
+
+
+def test_a_smaller_test_set_is_a_subset_of_a_larger_one_and_the_training_molecules_do_not_change():
+    """Changing the size of the test set changes neither the models' molecules nor the calibration set nor the part of the test set that is kept."""
+    table = frame(80, 300)
+    base = {"train_val": 1.0, "val_fraction": 0.2, "cal": "eighth", "cal_pool": "ineligible", "seed": 2}
+    large, small = roles(table, base | {"test_size": 100}), roles(table, base | {"test_size": "eighth"})
+    for role in ("train", "val", "cal"):
+        assert set(large.index[large == role]) == set(small.index[small == role])
+    assert set(small.index[small == "test"]) < set(large.index[large == "test"])
+
+
 def test_too_few_molecules_for_the_requested_pool_is_an_error():
     with pytest.raises(ValueError, match="pool"):
         assign_roles(frame(50, 0), SHIFT)
