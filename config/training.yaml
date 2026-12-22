@@ -17,6 +17,20 @@ epochs: 100
 # Chemprop's defaults, including the atom featurizer (V2).
 chemprop_options: {}
 
+# Settings of single datasets: `chemprop_options` for all their models and, for
+# a method, `options` added to those below. Datasets that are not named here are
+# trained as described above.
+#
+#   stokes   antibiotic discovery. As in the study of the manuscript, the models
+#            are given the 200 RDKit descriptors, normalized as in Chemprop 1
+#            (`v1_rdkit_2d_normalized`; Chemprop scales them like any extra
+#            input features), and the evidential regularization is 0.1.
+datasets:
+  stokes:
+    chemprop_options: {molecule-featurizers: v1_rdkit_2d_normalized}
+    methods:
+      evidential: {options: {v-kl: 0.1}}
+
 # One entry per kind of model. `task` is Chemprop's task type and `options`
 # are further `chemprop train` options. Chemprop applies `alpha` and `v-kl`
 # only when the loss function is named explicitly; without `loss-function` it

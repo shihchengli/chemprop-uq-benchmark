@@ -1,7 +1,9 @@
 import pandas as pd
 import pytest
 
-from uqbench.train import Job, chemprop_command, fold_frame, loss_settings, model_variants, subset_roles
+from pathlib import Path
+
+from uqbench.train import Job, chemprop_command, dataset_training, fold_frame, list_jobs, loss_settings, model_variants, subset_roles
 
 TRAINING = {
     "methods": {
@@ -111,3 +113,29 @@ def test_number_of_targets_is_read_from_the_log():
     assert n_targets_in_log("INFO - Train data: mean = [-2.869] | std = [2.02]") == 1
     assert n_targets_in_log("Train data: mean = [  2.122125   299.56565742] | std = [ 1.36 11.94]") == 2
     assert n_targets_in_log("nothing") is None
+
+
+def test_a_dataset_can_change_the_options_of_all_its_models_or_of_one_method():
+    training = TRAINING | {
+        "chemprop_options": {"batch-size": 50},
+        "datasets": {"x": {"chemprop_options": {"molecule-featurizers": "f"}, "methods": {"dropout": {"options": {"dropout": 0.3}}}}},
+    }
+    changed = dataset_training(training, "x")
+    assert changed["chemprop_options"] == {"batch-size": 50, "molecule-featurizers": "f"}
+    assert changed["methods"]["dropout"] == {"task": "regression", "options": {"dropout": 0.3}}
+    assert changed["methods"]["ensemble"] == TRAINING["methods"]["ensemble"]
+    assert training["methods"]["dropout"]["options"] == {"dropout": 0.1}  # the configuration itself is not changed
+    other = dataset_training(training, "y")
+    assert other["chemprop_options"] == {"batch-size": 50} and other["methods"] == TRAINING["methods"]
+
+
+def test_the_antibiotic_dataset_is_trained_with_the_rdkit_features_and_the_study_evidential_regularization():
+    root = Path(__file__).resolve().parent.parent
+    jobs = {job.model: dict(job.options) for job in list_jobs(root, ["stokes"], [0], "random")}
+    assert set(jobs) == {f"ensemble_{member}" for member in range(5)} | {"dropout", "mve", "evidential"} | {
+        f"quantile_{alpha}" for alpha in (0.8, 0.6, 0.4, 0.3173, 0.2)  # the levels a calibration set of 34 molecules supports
+    }
+    assert all(options["molecule-featurizers"] == "v1_rdkit_2d_normalized" for options in jobs.values())
+    assert jobs["evidential"]["v-kl"] == "0.1" and jobs["evidential"]["loss-function"] == "evidential-v1"
+    other = {job.model: dict(job.options) for job in list_jobs(root, ["delaney"], [0], "random")}
+    assert "molecule-featurizers" not in other["mve"] and other["evidential"]["v-kl"] == "0.2"  # the other datasets are as before

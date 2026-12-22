@@ -133,6 +133,26 @@ def usable_alphas(spec: dict, data_points: int | None) -> list[float]:
     return [alpha for alpha in spec["alphas"] if alpha in always or min(alpha, 1 - alpha) * (n + 1) >= minimum]
 
 
+def dataset_training(training: dict, dataset: str) -> dict:
+    """Return the training configuration with the settings of one dataset applied.
+
+    ``datasets`` of the configuration may give a dataset ``chemprop_options``
+    (for all its models) and ``methods`` (options added to those of a method).
+    The configuration itself is not changed.
+    """
+    own = training.get("datasets", {}).get(dataset, {})
+    methods = {
+        method: spec | {"options": spec.get("options", {}) | own.get("methods", {}).get(method, {}).get("options", {})}
+        if method in own.get("methods", {})
+        else spec
+        for method, spec in training["methods"].items()
+    }
+    unknown = sorted(set(own.get("methods", {})) - set(training["methods"]))
+    if unknown:
+        raise ValueError(f"{dataset}: settings for methods that are not trained: {', '.join(unknown)}")
+    return training | {"chemprop_options": training.get("chemprop_options", {}) | own.get("chemprop_options", {}), "methods": methods}
+
+
 def model_variants(training: dict, data_points: int | None = None) -> list[tuple[str, str, dict]]:
     """Return (model name, task, options) for every model trained per dataset and repeat.
 
@@ -170,14 +190,16 @@ def list_jobs(
     unknown = sorted(set(datasets or []) - set(split))
     if unknown:
         raise ValueError(f"not trained by this stage: {', '.join(unknown)}")
-    common = training.get("chemprop_options", {}) | {"epochs": training["epochs"]}
     points = dataset_sizes(root)
-    return [
-        Job(dataset, repeat, model, task, tuple((key, str(value)) for key, value in (common | options).items()), scheme)
-        for dataset in datasets or split
-        for repeat in (range(training["repeats"]) if repeats is None else repeats)
-        for model, task, options in model_variants(training, points[dataset])
-    ]
+    jobs = []
+    for dataset in datasets or split:
+        own = dataset_training(training, dataset)
+        common = own["chemprop_options"] | {"epochs": training["epochs"]}
+        for repeat in range(training["repeats"]) if repeats is None else repeats:
+            for model, task, options in model_variants(own, points[dataset]):
+                pairs = tuple((key, str(value)) for key, value in (common | options).items())
+                jobs.append(Job(dataset, repeat, model, task, pairs, scheme))
+    return jobs
 
 
 def scenario_variants(root: Path, name: str) -> tuple[dict, list[tuple[str, str, dict]]]:
