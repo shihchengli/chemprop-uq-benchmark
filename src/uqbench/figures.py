@@ -266,7 +266,8 @@ SELECTED_METHODS = tuple(label for label in BENCHMARK if label != "CQR")
 
 @dataclass(frozen=True)
 class Selected:
-    """Confidence curves (``rmse``) or calibration curves (``cal``) of the selected datasets, in a grid of three columns.
+    """Confidence curves (``rmse``), calibration curves (``cal``) or the calibration residuals of MVE, QR and their
+    conformalized versions (``residual``) of the selected datasets, in a grid of three columns.
 
     Drawn in the style of the forest plots, for the main text.
     """
@@ -314,6 +315,7 @@ FIGURES: dict[str, Curves | Coverage | Bars | Forest | Selected | str] = {
     "coverage_qm9_co_training": Coverage("qm9_co_training"),
     "rmse_selected": Selected("rmse", size=(7.0, 4.5)),
     "cal_selected": Selected("cal", size=(7.0, 5.1)),  # taller, for square panels
+    "cal_residual_selected": Selected("residual", size=(7.0, 4.5)),
 }
 
 
@@ -342,7 +344,7 @@ def metric_table(name: str) -> str | None:
     if isinstance(figure, (Bars, Forest)):
         return "sigma"
     if isinstance(figure, Selected):
-        return "interval" if figure.kind == "cal" else None  # QR at its trained levels; else the predictions
+        return "interval" if figure.kind in ("cal", "residual") else None  # QR at its trained levels; else the predictions
     return "interval" if isinstance(figure, Coverage) or (isinstance(figure, Curves) and figure.qr_levels) else None
 
 
@@ -1086,6 +1088,73 @@ def selected_figure(root: Path, name: str, scheme: str) -> list[Path]:
         return save(fig, root, name, pd.concat(numbers, ignore_index=True), scheme)
 
 
+# the methods of the residual figure: name -> (method, calibration) in the interval table, in the sequence of the manuscript
+RESIDUAL_SOURCES = {"MVE": ("mve", "raw"), "QR": ("quantile", "raw"), "CMVE": ("mve", "conformal"), "CQR": ("quantile", "conformal")}
+
+
+def residual_curve(values: pd.DataFrame, title: str, label: str) -> tuple[np.ndarray, np.ndarray]:
+    """Return the nominal coverages a method was evaluated at in a panel, and observed minus nominal coverage there
+    (repeats x levels). ``values`` are those of :func:`coverage_values`."""
+    part = values[(values["panel"] == title) & (values["method"] == label)]
+    per_repeat = part.pivot(index="repeat", columns="nominal", values="coverage")
+    nominal = per_repeat.columns.to_numpy(dtype=float)
+    return nominal, per_repeat.to_numpy() - nominal
+
+
+def residual_figure(root: Path, name: str, scheme: str) -> list[Path]:
+    """Draw observed minus nominal coverage against nominal coverage for MVE, QR and their conformalized versions.
+
+    The methods are evaluated at the levels they have in the interval table: those of the models trained for QR, and
+    the same for the others. Raw methods are drawn with filled markers on dashed lines, conformalized ones with open
+    markers on solid lines, in the color of their raw method.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    figure = FIGURES[name]
+    panels = GROUPS[figure.group]
+    sizes = dataset_sizes(root)
+    values = coverage_values(root, figure.group, scheme, RESIDUAL_SOURCES)
+    curves = {}
+    for title, _, _ in panels:
+        for label in RESIDUAL_SOURCES:
+            nominal, residual = residual_curve(values, title, label)
+            curves[title, label] = (nominal, *mean_and_interval(residual))
+    low = min(np.nanmin(mean - half) for _, mean, half in curves.values())
+    high = max(np.nanmax(mean + half) for _, mean, half in curves.values())
+    limits = (np.floor((low - 0.01) / 0.05) * 0.05, np.ceil((high + 0.01) / 0.05) * 0.05)  # every bar is inside
+    numbers = []
+    with plt.rc_context():  # the style ends with the figure
+        matplotlib.rcdefaults()
+        plt.rcParams.update(FOREST_STYLE)
+        rows = int(np.ceil(len(panels) / figure.columns))
+        fig, axes = plt.subplots(rows, figure.columns, figsize=figure.size, sharex=True, sharey=True, squeeze=False)
+        for position, (ax, (title, dataset, _)) in enumerate(zip(axes.ravel(), panels)):
+            ax.axhline(0, color="0.45", linestyle=":", linewidth=1.0, zorder=1)
+            for label in RESIDUAL_SOURCES:
+                nominal, mean, half_width = curves[title, label]
+                raw = RESIDUAL_SOURCES[label][1] == "raw"
+                color = FOREST_COLORS[CONFORMAL[label][1] if label in CONFORMAL else label]  # that of the raw method
+                ax.errorbar(
+                    nominal, mean, yerr=half_width, color=color, linestyle="--" if raw else "-", linewidth=1.2, marker="o", markersize=3.6,
+                    markerfacecolor=color if raw else "white", markeredgewidth=1.0, capsize=1.5, elinewidth=0.8, label=label,
+                )  # fmt: skip
+                numbers.append(pd.DataFrame({"panel": title, "method": label, "x": nominal, "mean": mean, "half_width": half_width}))
+            ax.set_title(f"({'abcdefghi'[position]}) {title} ({sizes[dataset]:,})", loc="left", fontweight="bold")
+            ax.set_xlim(0.1, 1.0)
+            ax.set_xticks([0.2, 0.4, 0.6, 0.8, 1.0])
+            ax.set_ylim(*limits)
+        for ax in axes[-1]:
+            ax.set_xlabel("Nominal coverage")
+        for ax in axes[:, 0]:
+            ax.set_ylabel("Observed \u2212 nominal coverage")
+        handles, names = axes[0][0].get_legend_handles_labels()
+        fig.legend([h[0] for h in handles], names, loc="outside lower center", ncol=len(names), handlelength=2.4, markerscale=1.2)
+        return save(fig, root, name, pd.concat(numbers, ignore_index=True), scheme)
+
+
 def draw_figure(root: Path, name: str, scheme: str = DEFAULT_SCHEME) -> list[Path]:
     """Draw one figure of a scheme. Return the files written."""
     figure = FIGURES[name]
@@ -1098,7 +1167,7 @@ def draw_figure(root: Path, name: str, scheme: str = DEFAULT_SCHEME) -> list[Pat
     if isinstance(figure, Forest):
         return forest_figure(root, name, scheme)
     if isinstance(figure, Selected):
-        return selected_figure(root, name, scheme)
+        return residual_figure(root, name, scheme) if figure.kind == "residual" else selected_figure(root, name, scheme)
     return distribution_figure(root, name, scheme)
 
 

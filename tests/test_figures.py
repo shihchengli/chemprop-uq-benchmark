@@ -564,3 +564,86 @@ def test_the_legend_of_the_confidence_curves_gives_the_nominal_coverage_of_qr_as
 def test_the_legend_of_the_calibration_curves_has_no_single_level_for_qr(monkeypatch):
     fig, _, _ = drawn_selected(monkeypatch, "cal_selected")
     assert [text.get_text() for text in fig.legends[0].get_texts()][-1] == "QR"  # its curve spans the levels its models were trained at
+
+
+# --- the calibration residuals of MVE, CMVE, QR and CQR on the six selected datasets ---------------------
+
+RESIDUAL_METHODS = ("MVE", "QR", "CMVE", "CQR")
+RESIDUAL_SOURCES = {"MVE": ("mve", "raw"), "QR": ("quantile", "raw"), "CMVE": ("mve", "conformal"), "CQR": ("quantile", "conformal")}
+OFFSET = {"MVE": -0.10, "QR": -0.20, "CMVE": 0.0, "CQR": 0.01}  # made-up difference between observed and nominal coverage
+
+
+def drawn_residuals(monkeypatch):
+    """Draw the residual figure from made-up coverages. Return the figure, its numbers and the requests."""
+    requests, saved = [], []
+
+    def coverage(root, group, scheme, methods=None):
+        requests.append((group, dict(methods)))
+        rows = [
+            (title, label, 1 - nominal, nominal, repeat, nominal + OFFSET[label] + 0.01 * (repeat - 1))
+            for title, _, _ in figures.GROUPS[group]
+            for label in methods
+            for nominal in (0.2, 0.5, 0.9)
+            for repeat in range(3)
+        ]
+        return pd.DataFrame(rows, columns=["panel", "method", "alpha", "nominal", "repeat", "coverage"])
+
+    monkeypatch.setattr(figures, "coverage_values", coverage)
+    monkeypatch.setattr(figures, "dataset_sizes", lambda root: {"enamine": 49699, "ld50": 7342, "lipo": 4200, "solubility": 2173, "clearance": 1245, "freesolv": 642})
+    monkeypatch.setattr(figures, "save", lambda fig, root, name, numbers, scheme: saved.append((fig, numbers)) or [])
+    figures.use_original_style()
+    import matplotlib
+
+    before = dict(matplotlib.rcParams)
+    figures.draw_figure(Path("."), "cal_residual_selected", "cluster")
+    assert dict(matplotlib.rcParams) == before  # the style of this figure is not left for the next one
+    return *saved[0], requests
+
+
+def test_the_residual_figure_is_registered_for_the_six_selected_datasets_and_reads_the_interval_table():
+    assert figures.figure_datasets("cal_residual_selected") == list(SELECTED)
+    assert figures.metric_table("cal_residual_selected") == "interval" and figures.reads_predictions("cal_residual_selected")
+
+
+def test_the_residuals_are_the_observed_minus_the_nominal_coverage_at_the_levels_of_each_method(monkeypatch):
+    _, numbers, requests = drawn_residuals(monkeypatch)
+    assert requests == [("selected", RESIDUAL_SOURCES)]
+    assert list(numbers.columns) == ["panel", "method", "x", "mean", "half_width"]
+    assert set(numbers["method"]) == set(RESIDUAL_METHODS) and len(numbers) == 6 * 4 * 3
+    mve = numbers[(numbers["method"] == "MVE") & (numbers["panel"] == "Lipo")]
+    assert mve["x"].tolist() == pytest.approx([0.2, 0.5, 0.9])  # the levels, with no corner points: the residual is 0 there
+    assert mve["mean"].tolist() == pytest.approx([OFFSET["MVE"]] * 3)  # the 3 repeats are -0.01, 0, +0.01 around the offset
+    assert mve["half_width"].tolist() == pytest.approx([0.0248] * 3, abs=1e-3)  # t(0.975, 2) * 0.01 / sqrt(3)
+
+
+def test_the_residual_figure_is_a_grid_of_six_panels_with_the_labels_of_the_forest_plots(monkeypatch):
+    fig, _, _ = drawn_residuals(monkeypatch)
+    assert fig.get_size_inches().tolist() == [7.0, 4.5]
+    assert fig.axes[0].get_subplotspec().get_gridspec().get_geometry() == (2, 3)
+    assert [ax.get_title(loc="left") for ax in fig.axes] == ["(a) Enamine (49,699)", "(b) LD50 (7,342)", "(c) Lipo (4,200)", "(d) Solubility (2,173)", "(e) Clearance (1,245)", "(f) FreeSolv (642)"]
+    assert [ax.get_xlabel() for ax in fig.axes] == ["", "", "", *["Nominal coverage"] * 3]
+    assert [ax.get_ylabel() for ax in fig.axes] == ["Observed − nominal coverage", "", "", "Observed − nominal coverage", "", ""]
+    assert [text.get_text() for text in fig.legends[0].get_texts()] == list(RESIDUAL_METHODS)
+
+
+def test_every_panel_has_a_dotted_line_at_zero_and_the_same_range_that_holds_all_the_data(monkeypatch):
+    fig, numbers, _ = drawn_residuals(monkeypatch)
+    low, high = (numbers["mean"] - numbers["half_width"]).min(), (numbers["mean"] + numbers["half_width"]).max()
+    for ax in fig.axes:
+        zero = [line for line in ax.lines if line.get_linestyle() == ":" and list(line.get_ydata()) == [0, 0]]
+        assert len(zero) == 1
+        assert ax.get_ylim() == fig.axes[0].get_ylim()  # shared, so the panels can be compared
+        assert ax.get_ylim()[0] <= low and ax.get_ylim()[1] >= high  # nothing is cut off
+
+
+def test_raw_methods_have_filled_markers_on_dashed_lines_and_conformalized_ones_open_markers_on_solid_lines(monkeypatch):
+    fig, _, _ = drawn_residuals(monkeypatch)
+    handles = dict(zip(RESIDUAL_METHODS, fig.legends[0].legend_handles))
+    for label, handle in handles.items():
+        base = {"CMVE": "MVE", "CQR": "QR"}.get(label, label)
+        assert handle.get_color() == figures.FOREST_COLORS[base]  # a method and its conformalized version share the color
+        raw = label in ("MVE", "QR")
+        assert handle.get_linestyle() == ("--" if raw else "-")
+        assert (handle.get_markerfacecolor() == figures.FOREST_COLORS[base]) == raw
+    assert len(fig.axes[0].containers) == 4  # an error bar per method
+
