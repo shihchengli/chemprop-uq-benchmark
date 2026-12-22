@@ -31,12 +31,12 @@ half-width of the interval of the quantile models at the level ``sigma_alpha`` o
 the standard deviations of its probability; the notebook used the models at 0.3,
 which the Stokes models do not include. (2) The quantile models of Chemprop can
 give a pair of bounds in the wrong order (the lower above the upper). The notebook
-squares the signed half-width, which orders QR and CQR differently; here the two
-bounds are sorted first (:func:`uqbench.metrics.quantile_bounds`), and molecules are
-ranked by the width itself, which stays in order when the conformal shift is
-negative. A conformal interval that is empty (a negative width) is the most
-confident one and covers nothing. The number of inverted pairs is reported with
-the figure. (3) A molecule without an uncertainty is the least confident one and is
+squares the signed half-width, which orders QR and CQR differently; here the bounds
+are read as in the rest of the benchmark (:func:`uqbench.metrics.quantile_bounds`,
+:func:`uqbench.metrics.interval_sigma`): sorted first, and molecules ranked by the
+signed width itself, which stays in order when the conformal shift is negative. A
+conformal interval that is empty (a negative width) is the most confident one and
+covers nothing. The number of inverted pairs is reported with the figure. (3) A molecule without an uncertainty is the least confident one and is
 never within an interval; one with an infinite uncertainty is within every interval.
 
 The figure is drawn in the style of the other figures of the main text
@@ -54,7 +54,7 @@ import pandas as pd
 
 from . import store
 from .figures import BOXED, CUTOFFS, FOREST_COLORS, FOREST_STYLE, LEVELS, calibration_curve, confidence_curve, mean_and_interval, save
-from .metrics import load_analysis, normal_quantile, quantile_bounds
+from .metrics import load_analysis
 from .scenario_metrics import estimates
 
 LABELS = ("Ensemble", "Dropout", "Evidential", "MVE", "QR", "CMVE", "CQR")  # the sequence of the manuscript
@@ -101,16 +101,6 @@ def calibration_rows(held: pd.DataFrame, validation: pd.DataFrame, calibration: 
     raise ValueError(f"unknown calibration set '{calibration}'; the calibration sets are: {', '.join(CALIBRATIONS)}")
 
 
-def sorted_quantile_pair(table: pd.DataFrame, alpha: float) -> pd.DataFrame:
-    """Return the table with the two quantile bounds of level ``alpha`` in order (the other columns as they are)."""
-    lower, upper = f"quantile_{alpha}_lower", f"quantile_{alpha}_upper"
-    if lower not in table:
-        return table
-    table = table.copy()
-    table[lower], table[upper] = quantile_bounds(table[lower].to_numpy(float), table[upper].to_numpy(float))
-    return table
-
-
 def replicate_outputs(
     held: pd.DataFrame, validation: pd.DataFrame, discovery: pd.DataFrame, calibration: str, alpha: float
 ) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
@@ -121,17 +111,14 @@ def replicate_outputs(
     and the variance is what the calibration curve takes (zero for an empty interval, not a number if there is none).
     """
     columns = [name for name in discovery if name in held and name in validation]
-    table = sorted_quantile_pair(pd.concat([held[columns], validation[columns], discovery[columns]], ignore_index=True), alpha)
+    table = pd.concat([held[columns], validation[columns], discovery[columns]], ignore_index=True)
     rows = np.r_[calibration_rows(held, validation, calibration), np.zeros(len(discovery), bool)]
     test = np.r_[np.zeros(len(held) + len(validation), bool), np.ones(len(discovery), bool)]
     y = table["y"].to_numpy()[test]
-    z = normal_quantile(1 - alpha)
     outputs = {}
     for method, kind, mean, sigma, *_ in estimates(table, rows, alpha):
         if (method, kind) not in BY_MODEL:  # the figure calibrates MVE and QR only
             continue
-        if method == "quantile":
-            sigma = sigma / z  # a half-width: in standard deviations
         with np.errstate(invalid="ignore"):
             uncertainty = np.where(np.isnan(sigma), np.inf, sigma)
             variance = np.where(np.isnan(sigma), np.nan, np.maximum(sigma, 0.0) ** 2)

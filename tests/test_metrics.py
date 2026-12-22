@@ -9,6 +9,7 @@ from uqbench.metrics import (
     draws,
     evaluate_draw,
     interval_metrics,
+    interval_sigma,
     normal_quantile,
     sigma_metrics,
     summarize,
@@ -221,3 +222,64 @@ def test_calibration_of_a_variance_method_keeps_its_ranking_where_intervals_coll
     assert rows["conformal"]["n_unusable_sigma"] > 0 and rows["raw"]["n_unusable_sigma"] == 0
     assert rows["conformal"]["spearman"] == pytest.approx(rows["raw"]["spearman"])
     assert rows["raw"]["spearman"] > 0.2
+
+
+def with_inverted_pairs(table, alphas=(0.3173, 0.1), every=7):
+    """Return the table with the two bounds of every ``every``-th row interchanged: the same intervals, written the wrong way round."""
+    table = table.copy()
+    rows = np.arange(len(table)) % every == 0
+    for alpha in alphas:
+        lower, upper = f"quantile_{alpha}_lower", f"quantile_{alpha}_upper"
+        table.loc[rows, [lower, upper]] = table.loc[rows, [upper, lower]].to_numpy()
+    return table
+
+
+def varied_widths(n=4000, seed=3):
+    """Predictions whose quantile intervals differ in width from molecule to molecule, so that an order of the bounds matters."""
+    table = predictions(n=n, seed=seed)
+    rng = np.random.default_rng(seed)
+    for alpha in (0.3173, 0.1):
+        half = rng.uniform(0.05, 1.5, n)
+        table[f"quantile_{alpha}_lower"], table[f"quantile_{alpha}_upper"] = -half, half
+    return table
+
+
+def test_a_pair_of_quantile_bounds_in_the_wrong_order_is_the_same_interval_as_in_the_right_order():
+    table = varied_widths()
+    inverted = with_inverted_pairs(table)
+    assert (inverted["quantile_0.3173_lower"] > inverted["quantile_0.3173_upper"]).sum() > 100
+    _, calibration, test = next(draws(table, "exchangeable", 1, "example/repeat_0"))
+    ordered = evaluate_draw(table, calibration, test, [0.3173, 0.1], 0.3173, 50)
+    wrong_way = evaluate_draw(inverted, calibration, test, [0.3173, 0.1], 0.3173, 50)
+    pd.testing.assert_frame_equal(pd.DataFrame(wrong_way[0]), pd.DataFrame(ordered[0]))  # the measures of the standard deviation
+    pd.testing.assert_frame_equal(pd.DataFrame(wrong_way[1]), pd.DataFrame(ordered[1]))  # and those of the intervals
+
+
+def test_the_standard_deviation_of_a_quantile_interval_is_its_half_width_over_the_normal_quantile():
+    table = varied_widths()
+    _, calibration, test = next(draws(table, "exchangeable", 1, "example/repeat_0"))
+    sigma_rows, _ = evaluate_draw(table, calibration, test, [0.3173, 0.1], 0.3173, 50)
+    raw = next(row for row in sigma_rows if row["method"] == "quantile" and row["calibration"] == "raw")
+    half = table["quantile_0.3173_upper"].to_numpy()[test]
+    expected = np.sqrt(np.mean((half / normal_quantile(1 - 0.3173)) ** 2))
+    assert raw["sharpness"] == pytest.approx(expected, rel=1e-12)  # not the half-width itself, which differs by a factor 1.00002
+
+
+def test_interval_sigma_gives_no_standard_deviation_to_an_empty_interval_and_ranks_it_first():
+    lower, upper = np.array([0.0, 1.0, 2.0, 5.0]), np.array([2.0, 1.0, 1.0, 5.5])
+    sigma, half = interval_sigma(lower, upper, 0.3173)
+    z = normal_quantile(1 - 0.3173)
+    assert half.tolist() == [1.0, 0.0, -0.5, 0.25]  # signed: the empty ones are below the narrowest interval
+    assert sigma[[0, 3]] == pytest.approx([1.0 / z, 0.25 / z]) and np.isnan(sigma[[1, 2]]).all()
+
+
+def test_calibration_of_quantile_regression_keeps_its_ranking_where_intervals_collapse():
+    table = varied_widths()
+    for alpha in (0.3173, 0.1):  # intervals nine times too wide: the conformal shift is negative and the narrowest ones vanish
+        table[f"quantile_{alpha}_lower"] *= 9
+        table[f"quantile_{alpha}_upper"] *= 9
+    _, calibration, test = next(draws(table, "exchangeable", 1, "example/repeat_0"))
+    sigma_rows, _ = evaluate_draw(table, calibration, test, [0.3173, 0.1], 0.3173, 50)
+    rows = {row["calibration"]: row for row in sigma_rows if row["method"] == "quantile"}
+    assert rows["conformal"]["n_unusable_sigma"] > 0 and rows["raw"]["n_unusable_sigma"] == 0
+    assert rows["conformal"]["spearman"] == pytest.approx(rows["raw"]["spearman"])

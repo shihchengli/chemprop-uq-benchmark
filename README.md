@@ -459,6 +459,23 @@ deviation becomes half the width of the 68.27% interval. The evidential uncertai
 total variance. The quantile models are evaluated as given (`raw`) and after
 conformal quantile regression (`conformal`).
 
+**Quantile intervals are read the same way everywhere** (the metric tables, the scenario
+tables, every figure). Chemprop's quantile regression gives the lower and the upper bound
+as separate outputs and nothing keeps the lower one below the upper one, so a pair can come
+out inverted. The two bounds are put in order first
+([`metrics.quantile_bounds`](src/uqbench/metrics.py), the rearrangement of crossing
+quantiles), and the conformal shift is taken from the ordered pair. The standard deviation of
+an interval is its half-width over the normal quantile of its level
+([`metrics.interval_sigma`](src/uqbench/metrics.py)); molecules are ranked by the signed
+half-width, so an interval that the conformal shift narrows past nothing is the most
+confident one, with no standard deviation (it counts as `n_unusable_sigma` and is never within
+its interval). The same rule serves the conformalized variance methods. The quantile pairs
+that are inverted are few for the benchmark datasets (at 0.3173 under 0.5% of the held-back rows,
+at the widest levels under 2%) but many for molecules far from the training domain
+(789 of 21,298 test molecules of `heavy_atoms_h298`, all of them with up to 6 heavy atoms; 80
+of 810 for the Stokes discovery molecules). Sorting is a repair of the outputs of the models
+that exist; a head that cannot invert them (a softplus on the interval) needs new models.
+
 Each repeat of a dataset is evaluated on its own, into files under
 `results/<scheme>/metrics/`. Two tables are assembled from them in `results/<scheme>/` (not
 under version control), one row per
@@ -532,15 +549,12 @@ the ranking of the molecules, so MVE and CMVE, and QR and CQR, overlap in (a) an
 
 Two departures from the notebook. The standard deviation of QR and CQR is that of the
 quantile models at the level `sigma_alpha` of `config/analysis.yaml` (0.3173), because the
-Stokes models have none at 0.3. And the pair of bounds of a quantile model is sorted before
-it is used: Chemprop's quantile regression gives the lower and the upper bound as separate
-outputs and nothing keeps the lower one below the upper one, so some pairs come out inverted
-(80 of the 810 intervals of the discovery molecules, over the 5 repeats, at 0.3173; the
-command prints the count). The notebook squares the signed half-width, which orders QR and
-CQR differently when a pair is inverted. The inverted pairs are narrow (the two outputs differ
-little) and their errors are about the same as the others', so they rank among the most
-confident molecules. Sorting is a repair of the outputs of the models that exist; a head that
-cannot invert them (a softplus on the interval) needs new models.
+Stokes models have none at 0.3. And the pairs of bounds are read as everywhere else (see
+"Quantile intervals are read the same way everywhere"): the notebook squares the signed
+half-width, which orders QR and CQR differently when a pair is inverted (80 of the 810
+intervals of the discovery molecules, over the 5 repeats, at 0.3173; the command prints the
+count). The inverted pairs are narrow (the two outputs differ little) and their errors are
+about the same as the others', so they rank among the most confident molecules.
 
 The figures of the noise experiments (`noise_ga`, `noise_qm9_avg`, `error_curve`) are
 drawn from the controlled experiments (see below). Not drawn: the distribution of the

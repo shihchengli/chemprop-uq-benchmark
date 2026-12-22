@@ -115,6 +115,7 @@ from .metrics import (
     load_analysis,
     mean_and_variance,
     normal_quantile,
+    quantile_bounds,
     quantile_levels,
     repeat_predictions,
     results_dir,
@@ -373,23 +374,35 @@ def target_table(root: Path, dataset: str, target: str | None, repeat: int, sche
 
 
 def quantile_outputs(table: pd.DataFrame, calibration: np.ndarray, alpha: float) -> dict[str, tuple]:
-    """Return the prediction and variance of QR and CQR at one level, for every row."""
+    """Return the prediction, variance and standard deviation of QR and CQR at one level, for every row.
+
+    The two bounds are put in order first (see :func:`uqbench.metrics.quantile_bounds`). The standard deviation is
+    the half-width over the normal quantile, and is what the molecules are ranked by: it is negative where the
+    conformal shift narrows an interval past nothing, which is then the most confident one. The variance is that of
+    a standard deviation that is not negative, so an empty interval has none.
+    """
     y = table["y"].to_numpy()
-    lower, upper = table[f"quantile_{alpha}_lower"].to_numpy(), table[f"quantile_{alpha}_upper"].to_numpy()
+    lower, upper = quantile_bounds(table[f"quantile_{alpha}_lower"].to_numpy(), table[f"quantile_{alpha}_upper"].to_numpy())
     shift = conformal_quantile(np.maximum(lower - y, y - upper)[calibration], alpha)
     z = normal_quantile(1 - alpha)
     half = (upper - lower) / 2
     midpoint = (lower + upper) / 2
-    return {"QR": (midpoint, (half / z) ** 2), "CQR": (midpoint, ((half + shift) / z) ** 2)}
+
+    def output(width: np.ndarray) -> tuple:
+        sigma = width / z
+        return midpoint, np.maximum(sigma, 0) ** 2, sigma
+
+    return {"QR": output(half), "CQR": output(half + shift)}
 
 
 def method_outputs(table: pd.DataFrame, calibration: np.ndarray, labels: tuple[str, ...], levels: dict[str, float]) -> dict:
-    """Return label -> (prediction, variance) for every row. ``levels`` gives the level of each quantile label."""
+    """Return label -> (prediction, variance, standard deviation) for every row. ``levels`` gives the level of each quantile label."""
     outputs = {}
     for label in labels:
         if label in VARIANCE_METHODS:
             with np.errstate(divide="ignore", invalid="ignore"):
-                outputs[label] = mean_and_variance(table, VARIANCE_METHODS[label])
+                mean, variance = mean_and_variance(table, VARIANCE_METHODS[label])
+                outputs[label] = (mean, variance, np.sqrt(variance))
         else:
             kind = "QR" if label == "QR" else "CQR"
             outputs[label] = quantile_outputs(table, calibration, levels[label])[kind]
@@ -428,9 +441,9 @@ def panel_curves(
         y = table["y"].to_numpy()
         per_draw = {label: [] for label in labels}
         for _, calibration, test in draws(table, "exchangeable", redraws, f"{dataset}/repeat_{repeat}"):
-            for label, (prediction, variance) in method_outputs(table, calibration, labels, levels).items():
+            for label, (prediction, variance, sigma) in method_outputs(table, calibration, labels, levels).items():
                 if kind == "rmse":
-                    uncertainty = np.where(np.isnan(variance), np.inf, variance)[test]
+                    uncertainty = np.where(np.isnan(sigma), np.inf, sigma)[test]
                     per_draw[label].append(confidence_curve(y[test], prediction[test], uncertainty))
                 else:
                     per_draw[label].append(calibration_curve(y[test], prediction[test], variance[test]))

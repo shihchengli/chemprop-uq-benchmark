@@ -296,3 +296,42 @@ def test_the_title_of_the_confidence_curves_of_the_scenarios_is_centred_and_bold
     ax = drawn(monkeypatch, "error-curve-qm9").axes[0]
     assert ax.get_title(loc="center") == "QM9 Enthalpy" and ax.get_title(loc="left") == ""
     assert ax.title.get_fontweight() == "bold"
+
+
+def test_the_points_of_cqr_do_not_depend_on_the_order_of_the_two_bounds():
+    from uqbench.controlled_figures import cqr_points
+
+    table = qm9_table()
+    inverted = table.copy()
+    flipped = np.arange(len(table)) % 4 == 0
+    lower, upper = f"quantile_{ALPHA}_lower", f"quantile_{ALPHA}_upper"
+    inverted.loc[flipped, [lower, upper]] = table.loc[flipped, [upper, lower]].to_numpy()
+    pd.testing.assert_frame_equal(cqr_points(inverted), cqr_points(table))
+
+
+def test_an_empty_cqr_interval_has_no_standard_deviation_and_is_ranked_as_the_most_confident():
+    from uqbench.controlled_figures import cqr_points
+
+    table = qm9_table()
+    table["y"] = (table[f"quantile_{ALPHA}_lower"] + table[f"quantile_{ALPHA}_upper"]) / 2  # no error: every score is minus the half-width, the shift is negative
+    points = cqr_points(table)
+    assert (points["uncertainty"] < 0).any()
+    assert (points.loc[points["uncertainty"] < 0, "sigma"] == 0).all() and (points["sigma"] >= 0).all()
+    assert points["sigma"].to_numpy() == pytest.approx(np.maximum(points["uncertainty"], 0).to_numpy())
+
+
+def test_the_confidence_curve_of_a_scenario_ranks_the_emptied_intervals_by_their_signed_width(root, monkeypatch):
+    from uqbench.controlled_figures import confidence_values
+    from uqbench.figures import confidence_curve
+
+    table = qm9_table()
+    lower, upper = f"quantile_{ALPHA}_lower", f"quantile_{ALPHA}_upper"
+    table["y"] = (table[lower] + table[upper]) / 2 + np.random.default_rng(5).normal(0, 0.3, len(table))  # the shift is negative: some intervals are emptied
+    monkeypatch.setattr("uqbench.controlled_figures.load_predictions", lambda root, scenario, repeat, scheme: table)
+    figure = CONTROLLED_FIGURES["error-curve-qm9"]
+    curve = confidence_values(root, figure).query("curve == @figure.titles[0]")["rmse"].to_numpy()
+    calibration, test = table[table["subset"] == 0], table[table["subset"] == 1]
+    shift = conformal_quantile(np.maximum(calibration[lower] - calibration["y"], calibration["y"] - calibration[upper]).to_numpy(), ALPHA)
+    width = ((test[upper] - test[lower]) / 2 + shift).to_numpy()
+    assert (width < 0).sum() > 10  # several emptied intervals, which differ in how far past nothing they are
+    assert curve == pytest.approx(confidence_curve(test["y"].to_numpy(), ((test[lower] + test[upper]) / 2).to_numpy(), width))

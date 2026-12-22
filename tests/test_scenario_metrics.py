@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from uqbench.metrics import normal_quantile
 from uqbench.scenario_metrics import group_rows
 
 N = 6000
@@ -132,3 +133,34 @@ def test_bins_are_also_reported_inside_and_outside_the_domain_separately():
     bins = result[(result["grouping"] == "domain_bin") & (result["method"] == "mve") & (result["calibration"] == "raw")]
     assert set(bins["group"]) == {"True|-360", "False|-360", "True|-330"}
     assert bins["n"].sum() == N // 2
+
+
+def test_a_pair_of_quantile_bounds_in_the_wrong_order_is_the_same_interval_as_in_the_right_order():
+    table = predictions()
+    inverted = table.copy()
+    rows_ = np.arange(len(table)) % 5 == 0
+    lower, upper = "quantile_0.3173_lower", "quantile_0.3173_upper"
+    inverted.loc[rows_, [lower, upper]] = inverted.loc[rows_, [upper, lower]].to_numpy()
+    assert (inverted[lower] > inverted[upper]).sum() > 100
+    pd.testing.assert_frame_equal(rows(inverted), rows(table))
+
+
+def test_the_standard_deviation_of_a_quantile_interval_is_its_half_width_over_the_normal_quantile():
+    table = predictions()
+    row = pick(rows(table), method="quantile", calibration="raw", grouping="all")
+    test = table[table["subset"] == 1]
+    half = ((test["quantile_0.3173_upper"] - test["quantile_0.3173_lower"]) / 2).to_numpy()
+    z = normal_quantile(1 - 0.3173)
+    assert row["mean_sigma"] == pytest.approx(half.mean() / z, rel=1e-12)
+
+
+def test_the_standard_deviation_of_a_conformalized_quantile_interval_is_its_calibrated_half_width_over_the_normal_quantile():
+    from uqbench.metrics import conformal_quantile
+
+    table = predictions()
+    row = pick(rows(table), method="quantile", calibration="conformal", grouping="all")
+    calibration, test = table[table["subset"] == 0], table[table["subset"] == 1]
+    lower, upper = "quantile_0.3173_lower", "quantile_0.3173_upper"
+    shift = conformal_quantile(np.maximum(calibration[lower] - calibration["y"], calibration["y"] - calibration[upper]).to_numpy(), 0.3173)
+    sigma = ((test[upper] - test[lower]) / 2 + shift).to_numpy() / normal_quantile(1 - 0.3173)
+    assert row["delta"] == pytest.approx(shift) and row["mean_sigma"] == pytest.approx(sigma[sigma > 0].mean(), rel=1e-12)

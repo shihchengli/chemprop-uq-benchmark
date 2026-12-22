@@ -198,7 +198,7 @@ def parity_points(table: pd.DataFrame, has_nitrogen: bool | None, edges: np.ndar
     its coverage, so that it is one standard deviation. The rows keep their index in ``table`` and are in the order of the bins.
     """
     alpha = quantile_levels(table)[0]
-    midpoint, variance = quantile_outputs(table, (table["subset"] == 0).to_numpy(), alpha)["CQR"]
+    midpoint, variance, _ = quantile_outputs(table, (table["subset"] == 0).to_numpy(), alpha)["CQR"]
     test = table[table["subset"] == 1]
     group = test if has_nitrogen is None else test[test["has_nitrogen"] == has_nitrogen]
     bins = pd.cut(group["y_clean"], edges, right=False)
@@ -247,11 +247,13 @@ def cqr_points(table: pd.DataFrame) -> pd.DataFrame:
     """Return the test molecules with ``prediction`` and ``sigma`` (the standard deviation) of CQR at the widest level.
 
     ``y`` is the label the models were evaluated with, ``error`` the absolute error of the prediction and ``heavy_atoms``
-    the number of heavy atoms. The rows keep their index in ``table``.
+    the number of heavy atoms. ``uncertainty`` is the signed standard deviation that ranks the molecules (negative for an
+    interval that the conformal shift emptied) and ``sigma`` the one that is averaged (zero for such an interval). The
+    rows keep their index in ``table``.
     """
     alpha = quantile_levels(table)[0]
-    midpoint, variance = quantile_outputs(table, (table["subset"] == 0).to_numpy(), alpha)["CQR"]
-    points = pd.DataFrame({"y": table["y"], "prediction": midpoint, "sigma": np.sqrt(variance), "heavy_atoms": table["heavy_atoms"].astype(float)})
+    midpoint, variance, uncertainty = quantile_outputs(table, (table["subset"] == 0).to_numpy(), alpha)["CQR"]
+    points = pd.DataFrame({"y": table["y"], "prediction": midpoint, "sigma": np.sqrt(variance), "uncertainty": uncertainty, "heavy_atoms": table["heavy_atoms"].astype(float)})
     points["error"] = (points["prediction"] - points["y"]).abs()
     return points[(table["subset"] == 1).to_numpy()]
 
@@ -261,7 +263,7 @@ def confidence_values(root: Path, figure: ControlledFigure) -> pd.DataFrame:
     rows = []
     for scenario, title in zip(figure.scenarios, figure.titles):
         points = cqr_points(load_predictions(root, scenario, 0, SCHEME))
-        rmse = confidence_curve(points["y"].to_numpy(), points["prediction"].to_numpy(), points["sigma"].to_numpy())
+        rmse = confidence_curve(points["y"].to_numpy(), points["prediction"].to_numpy(), points["uncertainty"].to_numpy())
         rows.append(pd.DataFrame({"curve": title, "x": CUTOFFS, "rmse": rmse}))
     return pd.concat(rows, ignore_index=True)
 

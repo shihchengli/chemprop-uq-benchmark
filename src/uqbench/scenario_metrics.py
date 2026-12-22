@@ -41,7 +41,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .metrics import conformal_quantile, conformalize, load_analysis, mean_and_variance, normal_quantile
+from .metrics import conformal_quantile, conformalize, load_analysis, mean_and_variance, normal_quantile, quantile_bounds
 from .reports import write_if_changed
 from .scenarios import SCHEME, load_scenarios
 from .store import HOW_TO_GET, PredictionError, load_predictions, manifest_folds
@@ -77,12 +77,12 @@ def estimates(table: pd.DataFrame, calibration: np.ndarray, sigma_alpha: float):
             yield method, "conformal", mean, (high - low) / 2 / z, low, high, delta
     name = f"quantile_{sigma_alpha}"
     if f"{name}_lower" in table:
-        lower, upper = table[f"{name}_lower"].to_numpy(), table[f"{name}_upper"].to_numpy()
+        lower, upper = quantile_bounds(table[f"{name}_lower"].to_numpy(), table[f"{name}_upper"].to_numpy())
         mean = (lower + upper) / 2
-        yield "quantile", "raw", mean, (upper - lower) / 2, lower, upper, math.nan
+        yield "quantile", "raw", mean, (upper - lower) / 2 / z, lower, upper, math.nan
         delta = conformal_quantile(np.maximum(lower - y, y - upper)[calibration], sigma_alpha)
         low, high = conformalize(y, lower, upper, calibration, sigma_alpha)
-        yield "quantile", "conformal", mean, (high - low) / 2, low, high, delta
+        yield "quantile", "conformal", mean, (high - low) / 2 / z, low, high, delta
 
 
 def groups_of(table: pd.DataFrame, test: np.ndarray):

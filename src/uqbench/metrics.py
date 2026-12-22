@@ -249,6 +249,19 @@ def quantile_bounds(lower: np.ndarray, upper: np.ndarray) -> tuple[np.ndarray, n
     return np.minimum(lower, upper), np.maximum(lower, upper)
 
 
+def interval_sigma(lower: np.ndarray, upper: np.ndarray, alpha: float) -> tuple[np.ndarray, np.ndarray]:
+    """Return (standard deviation, signed half-width) of intervals that cover with probability ``1 - alpha``.
+
+    The standard deviation is the half-width over the normal quantile of the level. An interval that has no width
+    (a conformal shift can narrow one past nothing) has no standard deviation, but it is still the one the method is
+    most confident about: the half-width is signed, and the molecules are ranked by it. This is the rule of every
+    method that is calibrated by conformal prediction, quantile regression included.
+    """
+    half = (upper - lower) / 2
+    with np.errstate(invalid="ignore"):
+        return np.where(half > 0, half / normal_quantile(1 - alpha), np.nan), half
+
+
 def conformalize(y: np.ndarray, lower: np.ndarray, upper: np.ndarray, calibration: np.ndarray, alpha: float):
     """Move both ends of the intervals by the conformal quantile of ``max(lower - y, y - upper)``."""
     shift = conformal_quantile(np.maximum(lower - y, y - upper)[calibration], alpha)
@@ -286,16 +299,14 @@ def evaluate_draw(
             z = normal_quantile(1 - alpha)
             with np.errstate(invalid="ignore"):
                 conformal[alpha] = conformalize(y, mean - z * sigma, mean + z * sigma, calibration, alpha)
-        half = (conformal[sigma_alpha][1] - conformal[sigma_alpha][0]) / 2
-        with np.errstate(invalid="ignore"):
-            calibrated = np.where(half > 0, half / normal_quantile(1 - sigma_alpha), np.nan)
+        calibrated, half = interval_sigma(*conformal[sigma_alpha], sigma_alpha)
         record(method, "conformal", mean, calibrated, {a: conformal[a] for a in alphas}, ranking=half)
 
-    raw = {a: (table[f"quantile_{a}_lower"].to_numpy(), table[f"quantile_{a}_upper"].to_numpy()) for a in alphas}
+    raw = {a: quantile_bounds(table[f"quantile_{a}_lower"].to_numpy(), table[f"quantile_{a}_upper"].to_numpy()) for a in alphas}
     conformal = {alpha: conformalize(y, lower, upper, calibration, alpha) for alpha, (lower, upper) in raw.items()}
     for kind, intervals in (("raw", raw), ("conformal", conformal)):
-        lower, upper = intervals[sigma_alpha]
-        record("quantile", kind, (raw[sigma_alpha][0] + raw[sigma_alpha][1]) / 2, (upper - lower) / 2, intervals)
+        sigma, half = interval_sigma(*intervals[sigma_alpha], sigma_alpha)
+        record("quantile", kind, (raw[sigma_alpha][0] + raw[sigma_alpha][1]) / 2, sigma, intervals, ranking=half)
     return sigma_rows, interval_rows
 
 

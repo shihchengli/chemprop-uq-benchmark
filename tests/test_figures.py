@@ -669,3 +669,61 @@ def test_the_confidence_curves_of_the_selected_datasets_span_the_whole_confidenc
     for ax in fig.axes:
         assert ax.get_xlim() == (0.0, 1.0)  # the curves stop at 0.98, the axis goes to 1.0
         assert list(ax.get_xticks()) == pytest.approx([0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
+
+
+def quantile_table(n=400, seed=0):
+    rng = np.random.default_rng(seed)
+    half = rng.uniform(0.05, 1.5, n)
+    centre = rng.normal(0, 1, n)
+    return pd.DataFrame({"y": centre + rng.normal(0, 0.6, n), "quantile_0.3173_lower": centre - half, "quantile_0.3173_upper": centre + half}), np.arange(n) % 2 == 0
+
+
+def test_a_pair_of_quantile_bounds_in_the_wrong_order_gives_the_same_outputs_as_in_the_right_order():
+    table, calibration = quantile_table()
+    inverted = table.copy()
+    flipped = np.arange(len(table)) % 6 == 0
+    inverted.loc[flipped, ["quantile_0.3173_lower", "quantile_0.3173_upper"]] = table.loc[flipped, ["quantile_0.3173_upper", "quantile_0.3173_lower"]].to_numpy()
+    ordered, wrong_way = figures.quantile_outputs(table, calibration, 0.3173), figures.quantile_outputs(inverted, calibration, 0.3173)
+    for label in ("QR", "CQR"):
+        for expected, found in zip(ordered[label], wrong_way[label]):
+            assert found == pytest.approx(expected, rel=1e-12, nan_ok=True)
+
+
+def test_the_outputs_have_the_standard_deviation_to_rank_by_and_the_variance_that_follows_from_it():
+    table, calibration = quantile_table()
+    table["y"] = (table["quantile_0.3173_lower"] + table["quantile_0.3173_upper"]) / 2  # no error: every score is minus the half-width, the shift is negative
+    outputs = figures.quantile_outputs(table, calibration, 0.3173)
+    z = figures.normal_quantile(1 - 0.3173)
+    half = ((table["quantile_0.3173_upper"] - table["quantile_0.3173_lower"]) / 2).to_numpy()
+    prediction, variance, uncertainty = outputs["QR"]
+    assert uncertainty == pytest.approx(half / z) and variance == pytest.approx((half / z) ** 2)
+    prediction, variance, uncertainty = outputs["CQR"]
+    assert (uncertainty < 0).any() and (uncertainty > 0).any()  # the narrowest intervals are narrowed past nothing
+    assert np.array_equal(variance, np.maximum(uncertainty, 0) ** 2)  # an empty interval has no variance, and is not wide
+    assert np.array_equal(np.argsort(uncertainty, kind="stable"), np.argsort(half, kind="stable"))  # the same ranking as QR
+
+
+def test_every_method_gives_its_standard_deviation_with_its_variance():
+    table, calibration = quantile_table()
+    table["mve_mean"], table["mve_var"] = 0.0, np.linspace(0.5, 2.0, len(table))
+    outputs = figures.method_outputs(table, calibration, ("MVE", "QR", "CQR"), {"QR": 0.3173, "CQR": 0.3173})
+    prediction, variance, uncertainty = outputs["MVE"]
+    assert uncertainty == pytest.approx(np.sqrt(variance)) and len(outputs["QR"]) == len(outputs["CQR"]) == 3
+
+
+def test_the_confidence_curve_of_cqr_ranks_by_the_signed_standard_deviation(monkeypatch, tmp_path):
+    table, _ = quantile_table(n=600)
+    table["id"] = [f"m{i}" for i in range(len(table))]
+    table["subset"] = 0
+    table["y"] = (table["quantile_0.3173_lower"] + table["quantile_0.3173_upper"]) / 2 + np.random.default_rng(1).normal(0, 0.05, len(table))
+    monkeypatch.setattr(figures, "target_table", lambda *args: table)
+    monkeypatch.setattr(figures, "load_analysis", lambda root: {"redraws": 1})
+    monkeypatch.setattr(figures, "load_training", lambda root: {"repeats": 1})
+    curve = figures.panel_curves(tmp_path, "rmse", "example", None, ("CQR",), {"CQR": 0.3173}, "random")["CQR"][0]
+    _, calibration, test = next(figures.draws(table, "exchangeable", 1, "example/repeat_0"))
+    y, lower, upper = table["y"].to_numpy(), table["quantile_0.3173_lower"].to_numpy(), table["quantile_0.3173_upper"].to_numpy()
+    shift = figures.conformal_quantile(np.maximum(lower - y, y - upper)[calibration], 0.3173)
+    width = (upper - lower) / 2 + shift  # negative where the shift empties the interval
+    assert (width[test] < 0).any()
+    expected = figures.confidence_curve(y[test], ((lower + upper) / 2)[test], width[test])
+    assert curve == pytest.approx(expected)
