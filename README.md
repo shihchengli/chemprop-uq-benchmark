@@ -162,6 +162,17 @@ seeded generator, so it is the same in every run; the archive's own script
 draws unseeded noise. The noise-free column `h298` is kept for every molecule.
 This dataset keeps the partition of Heid et al. and is not clustered in stage 2.
 
+Two datasets are the antibiotic screening of the manuscript, kept in
+`data/external/` (their checksums are pinned like those of the other sources):
+**Stokes**, the growth inhibition of *E. coli* (OD600, lower is stronger) by the
+2,335 molecules of Stokes et al. (Cell 2020), and the 162 molecules of the Broad
+Drug Repurposing Hub with measured OD600 that form its discovery set
+(`stokes_discovery`, not partitioned). Only 120 of the Stokes molecules have an
+OD600 of 0.2 or less, so, as in the study, a tenth of those above 0.2 is kept
+(`downsample` in `config/datasets.yaml`, drawn with a seed from the set of
+molecules; a molecule that RDKit cannot read is dropped): 341 molecules. None of
+the discovery molecules is in the training set.
+
 Three datasets differ from the files commonly redistributed:
 
 - **PPBR**: the Therapeutics Data Commons file mixes five species and is
@@ -299,6 +310,13 @@ fewer levels: rPPB and hPPB have 40%, 60% and 68.27%, and FreeSolv has no 95%; o
 the name of the model, so a rerun starts from the same state. Datasets that mix
 species give the species columns to the models as extra inputs.
 
+A dataset can have settings of its own (`datasets` in
+[`config/training.yaml`](config/training.yaml)): Stokes is given the 200 RDKit
+descriptors normalized as in Chemprop 1 (`--molecule-featurizers
+v1_rdkit_2d_normalized`, which Chemprop scales like any extra input features)
+and an evidential regularization of 0.1, as in the study. Its calibration sets
+have 34 molecules, so it has the quantile levels 0.8, 0.6, 0.4, 0.3173 and 0.2.
+
 The evidential models use the loss of Chemprop 1, the version used for the
 manuscript. It has the same formula as the loss of Chemprop 2, but first raises
 the parameter v of the predicted distribution to at least 1e-5. The loss is
@@ -358,6 +376,20 @@ in place.
 lists the prediction files with their checksums. The later stages read the
 predictions through this list, compare every file with its checksum, and need
 neither the models nor a GPU.
+
+Other molecules can be given to the same models, in a *part* of the
+predictions, with `uqbench predict --part validation` or `--part discovery`.
+The files go to a folder of the same directory (`validation/` or `discovery/`,
+each with its own `keys.csv`) and are listed in the same manifest under names
+with the folder (`validation/mve`); the stages that read the held-back files
+do not see them, and no existing file changes. The part `validation` has the
+molecules that selected the epoch of the models (with their subset, 2 in a
+controlled scenario), so that they can calibrate the models while every
+held-back molecule is used for testing; the two ways of calibrating can then be
+compared. The part `discovery` has the molecules that a dataset names as its
+discovery set (`discovery` in `config/datasets.yaml`: the Broad molecules for
+Stokes), with subset -1. Both are read with
+`load_predictions(root, scheme, dataset, repeat, part="validation")`.
 
 A copy of the benchmark that has prediction files of the previous layout (one
 `repeat_<r>.csv` per repeat) is brought to this one with
