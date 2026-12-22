@@ -4,6 +4,11 @@
     The mean standard deviation that each method predicts for the molecules
     with the larger and with the smaller noise (systematic noise on the
     group-additivity pool), against the noise that was added.
+``parity-ga``
+    Figure 1 of the manuscript: the CQR prediction, with its standard deviation as the error bar, against the
+    clean target, for one random test molecule from each 4 kcal/mol bin of the target enthalpy between -100 and
+    100 kcal/mol that has any, in each of three groups (no nitrogen and low noise, nitrogen and high noise; and all
+    molecules, for noise by the sign of the enthalpy).
 ``noise-qm9``
     The mean absolute error and the mean standard deviation of the conformalized
     methods (CMVE, CQR) by bin of the QM9 enthalpy, for molecules inside and
@@ -25,8 +30,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .figures import FOREST_COLORS, FOREST_STYLE, save
+from .figures import FOREST_COLORS, FOREST_STYLE, load_predictions, quantile_outputs, save
+from .metrics import quantile_levels
 from .scenarios import SCHEME
+from .store import PredictionError
 
 MIN_BIN = 30
 LABELS = {
@@ -56,6 +63,10 @@ CONTROLLED_FIGURES = {
         "noise", ("noise20_nitrogen", "noise20_half"),
         ("Noise on molecules with nitrogen", "Noise on molecules with positive enthalpy"), (7.0, 3.0), "kcal/mol",
     ),  # fmt: skip
+    "parity-ga": ControlledFigure(
+        "parity", ("noise20_nitrogen", "noise20_half"),
+        ("Nitrogen: Absent\nNoise: Low", "Nitrogen: Present\nNoise: High", "Enthalpy: Negative → Positive\nNoise: Low → High"), (9.0, 3.0), "kcal/mol",
+    ),  # fmt: skip
     "noise-qm9": ControlledFigure(
         "bins", ("heavy_atoms_h298", "values_split_h298"),
         ("Trained on 7 to 9 heavy atoms", "Trained on H298 below -350 Ha"), (7.0, 3.0), "Ha",
@@ -75,6 +86,7 @@ def label_of(method: str, calibration: str) -> str:
 def noise_values(table: pd.DataFrame, scenario: str) -> pd.DataFrame:
     """The mean standard deviation of each method for the molecules with larger (``high``) and smaller noise."""
     rows = table[(table["scenario"] == scenario) & (table["grouping"] == "noise")].copy()
+    rows = rows[[pair in LABELS for pair in zip(rows["method"], rows["calibration"])]]  # the measures also hold CEnsemble, ...
     rows["method"] = [label_of(method, calibration) for method, calibration in zip(rows["method"], rows["calibration"])]
     rows["group"] = rows["group"].map(NOISE_GROUPS)
     return rows[["scenario", "method", "group", "n", "mae", "mean_sigma", "coverage"]].reset_index(drop=True)
@@ -103,6 +115,9 @@ def noise_figure(root: Path, name: str) -> list[Path]:
 
     figure = CONTROLLED_FIGURES[name]
     table = read_groups(root)
+    missing = [scenario for scenario in figure.scenarios if scenario not in set(table["scenario"])]
+    if missing:
+        raise ValueError(f"{name} needs the scenarios {', '.join(figure.scenarios)} in metrics_groups.csv; missing: {', '.join(missing)}")
     methods = list(LABELS.values())
     numbers = pd.concat([noise_values(table, scenario) for scenario in figure.scenarios], ignore_index=True)
     with plt.rc_context():
@@ -149,14 +164,62 @@ def bins_figure(root: Path, name: str) -> list[Path]:
             ax.set_xlabel(f"H298, centre of the bin ({figure.unit})")
             ax.set_yscale("log")
             ax.set_title(title, loc="left")
-        np.atleast_1d(axes)[0].set_ylabel(f"({figure.unit})")
+        np.atleast_1d(axes)[0].set_ylabel(f"Error or standard deviation ({figure.unit})")
         np.atleast_1d(axes)[0].legend(loc="upper right")
+        return save(fig, root, name, numbers, SCHEME)
+
+
+PARITY_EDGES = np.linspace(-100, 100, 51)  # 50 bins of 4 kcal/mol of the target enthalpy: the axis of Figure 1
+
+
+def parity_points(table: pd.DataFrame, has_nitrogen: bool | None, edges: np.ndarray = PARITY_EDGES, seed: int = 42) -> pd.DataFrame:
+    """Return one random test molecule from every bin of the target enthalpy that has any, for a parity plot (Figure 1).
+
+    The molecules are those with or without nitrogen, or any. A bin is ``[edges[i], edges[i+1])`` and molecules outside
+    ``edges`` are not drawn. ``target`` is the clean label, ``prediction`` the midpoint of the conformalized
+    quantile interval (CQR) and ``sigma`` its half width divided by the normal quantile of
+    its coverage, so that it is one standard deviation. The rows keep their index in ``table`` and are in the order of the bins.
+    """
+    alpha = quantile_levels(table)[0]
+    midpoint, variance = quantile_outputs(table, (table["subset"] == 0).to_numpy(), alpha)["CQR"]
+    test = table[table["subset"] == 1]
+    group = test if has_nitrogen is None else test[test["has_nitrogen"] == has_nitrogen]
+    bins = pd.cut(group["y_clean"], edges, right=False)
+    chosen = group.groupby(bins, observed=True).sample(n=1, random_state=seed).index
+    return pd.DataFrame({"target": table.loc[chosen, "y_clean"], "prediction": midpoint[chosen], "sigma": np.sqrt(variance[chosen])})
+
+
+def parity_figure(root: Path, name: str) -> list[Path]:
+    """Draw Figure 1 of the manuscript from the predictions of the two scenarios of noise on the group-additivity pool."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    figure = CONTROLLED_FIGURES[name]
+    nitrogen, half = (load_predictions(root, scenario, 0, SCHEME) for scenario in figure.scenarios)
+    panels = {"a": parity_points(nitrogen, False), "b": parity_points(nitrogen, True), "c": parity_points(half, None)}
+    colors = matplotlib.colormaps["inferno"]([1 / 3, 1 / 3, 2 / 3])  # violet for the nitrogen scenario, orange for the other
+    numbers = pd.concat([points.assign(panel=panel) for panel, points in panels.items()], ignore_index=True)[["panel", "target", "prediction", "sigma"]]
+    with plt.rc_context():
+        matplotlib.rcdefaults()
+        plt.rcParams.update({"svg.fonttype": "none"})
+        fig, axes = plt.subplots(1, 3, tight_layout=True, sharey=True, sharex=True, figsize=figure.size)
+        for ax, (panel, points), color, title in zip(axes, panels.items(), colors, figure.titles):
+            ax.errorbar(points["target"], points["prediction"], yerr=points["sigma"], fmt="o", ms=2.5, color=color, capsize=2)
+            ax.set_title(title)
+            ax.set_xlabel(f"Target Enthalpy ({figure.unit})")
+        axes[0].set_xlim(-100, 100)
+        axes[0].set_ylim(-100, 100)
+        axes[0].set_yticks([-100, -50, 0, 50, 100])
+        axes[0].set_ylabel(f"Predicted Enthalpy ({figure.unit})")
         return save(fig, root, name, numbers, SCHEME)
 
 
 def draw_controlled(root: Path, name: str) -> list[Path]:
     """Draw one figure of the controlled experiments. Return the files written."""
-    return (noise_figure if CONTROLLED_FIGURES[name].kind == "noise" else bins_figure)(root, name)
+    kinds = {"noise": noise_figure, "parity": parity_figure, "bins": bins_figure}
+    return kinds[CONTROLLED_FIGURES[name].kind](root, name)
 
 
 def controlled_figures_all(root: Path, names: list[str] | None = None) -> bool:
@@ -165,7 +228,14 @@ def controlled_figures_all(root: Path, names: list[str] | None = None) -> bool:
     if unknown:
         print(f"unknown figures: {', '.join(unknown)}; known: {', '.join(CONTROLLED_FIGURES)}")
         return False
+    complete = True
     for name in names or list(CONTROLLED_FIGURES):
-        for path in draw_controlled(root, name):
+        try:
+            files = draw_controlled(root, name)
+        except (ValueError, PredictionError) as error:  # what the figure needs is not there yet
+            print(f"{name}: {error}")
+            complete = False
+            continue
+        for path in files:
             print(path.relative_to(root))
-    return True
+    return complete
