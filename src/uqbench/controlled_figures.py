@@ -36,13 +36,13 @@ from .scenarios import SCHEME
 from .store import PredictionError
 
 MIN_BIN = 30
-LABELS = {
+LABELS = {  # in the sequence of the manuscript, which is that of the figures
     ("ensemble", "raw"): "Ensemble",
     ("dropout", "raw"): "Dropout",
-    ("mve", "raw"): "MVE",
-    ("mve", "conformal"): "CMVE",
     ("evidential", "raw"): "Evidential",
+    ("mve", "raw"): "MVE",
     ("quantile", "raw"): "QR",
+    ("mve", "conformal"): "CMVE",
     ("quantile", "conformal"): "CQR",
 }
 COLORS = FOREST_COLORS | {"CMVE": FOREST_COLORS["MVE"], "CQR": FOREST_COLORS["QR"]}

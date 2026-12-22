@@ -6,7 +6,7 @@ from uqbench.controlled_figures import CONTROLLED_FIGURES, MIN_BIN, PARITY_EDGES
 from uqbench.metrics import conformal_quantile, normal_quantile
 from uqbench.store import PredictionError
 
-LABELS = [("ensemble", "raw"), ("dropout", "raw"), ("mve", "raw"), ("mve", "conformal"), ("evidential", "raw"), ("quantile", "raw"), ("quantile", "conformal")]
+LABELS = [("ensemble", "raw"), ("dropout", "raw"), ("evidential", "raw"), ("mve", "raw"), ("quantile", "raw"), ("mve", "conformal"), ("quantile", "conformal")]
 
 
 def metrics(scenarios: dict[str, str]) -> pd.DataFrame:
@@ -36,8 +36,14 @@ def root(tmp_path):
     return tmp_path
 
 
+def test_the_methods_of_the_noise_figures_are_in_the_sequence_of_the_manuscript():
+    from uqbench.controlled_figures import LABELS as DRAWN
+
+    assert list(DRAWN.values()) == ["Ensemble", "Dropout", "Evidential", "MVE", "QR", "CMVE", "CQR"]
+
+
 def test_methods_are_named_as_in_the_manuscript():
-    assert [label_of(*pair) for pair in LABELS] == ["Ensemble", "Dropout", "MVE", "CMVE", "Evidential", "QR", "CQR"]
+    assert [label_of(*pair) for pair in LABELS] == ["Ensemble", "Dropout", "Evidential", "MVE", "QR", "CMVE", "CQR"]
 
 
 def test_the_noise_values_are_the_mean_standard_deviation_of_each_group_and_method(root):
