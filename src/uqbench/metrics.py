@@ -166,8 +166,9 @@ def draws(table: pd.DataFrame, protocol: str, redraws: int, name: str):
 def sigma_metrics(y: np.ndarray, mean: np.ndarray, sigma: np.ndarray, ence_bins: int, ranking: np.ndarray | None = None) -> dict:
     """Return the measures that take one standard deviation per molecule.
 
-    ``ranking``: what the rank correlation ranks the molecules by, if not the
-    standard deviation (for a method that leaves some molecules without one).
+    ``ranking``: what the rank correlation and the confidence-curve area rank the
+    molecules by, if not the standard deviation (for a method that leaves some
+    molecules without one).
     """
     error = np.abs(mean - y)
     variance = sigma**2
@@ -196,7 +197,7 @@ def sigma_metrics(y: np.ndarray, mean: np.ndarray, sigma: np.ndarray, ence_bins:
         "ence": float(relative[np.isfinite(relative)].mean()) if np.isfinite(relative).any() else math.nan,
         "sharpness": float(np.sqrt((finite**2).mean())),
         "cv": float(finite.std(ddof=1) / finite.mean()) if len(finite) > 1 and finite.mean() > 0 else math.nan,
-        "confidence_curve_area": confidence_curve_area(error, sigma),
+        "confidence_curve_area": confidence_curve_area(error, sigma if ranking is None else ranking),
     }
 
 

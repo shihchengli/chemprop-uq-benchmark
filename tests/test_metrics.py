@@ -6,6 +6,7 @@ import pytest
 
 from uqbench.metrics import (
     conformal_quantile,
+    confidence_curve_area,
     draws,
     evaluate_draw,
     interval_metrics,
@@ -283,3 +284,16 @@ def test_calibration_of_quantile_regression_keeps_its_ranking_where_intervals_co
     rows = {row["calibration"]: row for row in sigma_rows if row["method"] == "quantile"}
     assert rows["conformal"]["n_unusable_sigma"] > 0 and rows["raw"]["n_unusable_sigma"] == 0
     assert rows["conformal"]["spearman"] == pytest.approx(rows["raw"]["spearman"])
+
+
+def test_the_confidence_curve_area_ranks_an_emptied_interval_as_the_most_confident_one_like_the_rank_correlation_does():
+    rng = np.random.default_rng(4)
+    y = np.zeros(200)
+    mean = rng.normal(0, 1, 200)
+    half = rng.uniform(0.2, 2.0, 200) * (1 + np.abs(mean))  # the wider, the larger the error: a ranking that works
+    emptied = half < 0.6
+    sigma = np.where(emptied, np.nan, half)  # an emptied interval has no standard deviation ...
+    ranking = np.where(emptied, half - 0.6, half)  # ... and ranks below every interval that is not empty
+    area = sigma_metrics(y, mean, sigma, 10, ranking)["confidence_curve_area"]
+    assert area == pytest.approx(confidence_curve_area(np.abs(mean - y), ranking))  # the molecules are ranked by the signed width
+    assert area != pytest.approx(confidence_curve_area(np.abs(mean - y), sigma))  # not by a standard deviation that these lack
