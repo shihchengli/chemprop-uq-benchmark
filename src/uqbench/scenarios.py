@@ -52,8 +52,9 @@ def assign_roles(frame: pd.DataFrame, spec: dict) -> pd.Series:
     eligible molecules that are left (``eligible``) or the ineligible ones
     (``ineligible``). The test set is every molecule that is left, ineligible
     ones included when the calibration set is drawn from the eligible ones, or
-    ``test_size`` of them at random (``cal``: as many as the calibration set; the first ones of the same random order,
-    so that a smaller test set is a subset of a larger one). The draws depend on the ids and the
+    ``test_size`` of them at random (``cal``: as many as the calibration set; the first ones of a random order
+    that depends on the size of the calibration set too, so that a smaller test set is a subset of a larger one
+    only for the same calibration set). The draws depend on the ids and the
     ``seed``, not on the order of the rows.
     """
     ids = frame["id"].to_numpy()
@@ -124,8 +125,8 @@ def scenario_table(base: pd.DataFrame, spec: dict) -> pd.DataFrame:
     ``base`` is the cleaned dataset of the scenario. The columns are ``id``,
     ``smiles``, the training label under the name ``spec['target']``,
     ``y_clean`` (the label without noise), ``role`` (see :func:`assign_roles`),
-    ``in_domain``, ``heavy_atoms`` and ``has_nitrogen`` (missing for molecules
-    of a very large pool that are not held back and not needed), and, for
+    ``in_domain``, ``heavy_atoms`` and ``has_nitrogen`` (missing for the training
+    molecules of a very large pool, which are not analysed), and, for
     ``noise_pool``, ``high_noise`` (whether the molecule is in the group with
     the larger noise). The rows are in the order of ``base``.
 
@@ -167,8 +168,8 @@ def scenario_table(base: pd.DataFrame, spec: dict) -> pd.DataFrame:
         raise ValueError(f"unknown kind of scenario '{kind}'")
     table["role"] = assign_roles(table.assign(eligible=eligible), spec["roles"])
     if kind == "noise_pool":
-        held = table["role"].isin(["cal", "test"])
-        flags = molecule_flags(table.loc[held, "smiles"]).reindex(table.index)
+        analysed = table["role"].isin(["cal", "test", "val"])
+        flags = molecule_flags(table.loc[analysed, "smiles"]).reindex(table.index)
         table["heavy_atoms"], table["has_nitrogen"] = flags["heavy_atoms"], flags["has_nitrogen"]
         table["high_noise"] = table["has_nitrogen"] if spec["high_noise"] == "has_nitrogen" else (table["y_clean"] > 0).astype("boolean")
     return table

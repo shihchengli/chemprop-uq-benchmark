@@ -207,6 +207,18 @@ def test_held_back_molecules_have_the_group_columns_of_the_analysis():
     assert set(held["subset"]) == {0, 1}
 
 
+def test_validation_molecules_of_a_pool_scenario_have_the_group_columns_and_the_training_molecules_do_not_need_them():
+    from uqbench.scenarios import validation_table
+
+    base, spec = pool_like()
+    for high_noise in ("has_nitrogen", "positive"):
+        table = scenario_table(base, spec | {"high_noise": high_noise})
+        validation = validation_table(table)
+        assert len(validation) > 0 and set(validation["subset"]) == {2}
+        assert validation[["heavy_atoms", "has_nitrogen", "high_noise"]].notna().all().all()
+        assert table.loc[table["role"] == "train", ["heavy_atoms", "has_nitrogen"]].isna().all().all()  # the pool is not analysed
+
+
 # ---- a scenario in a small repository -------------------------------------------------------------------------
 
 import shutil  # noqa: E402
