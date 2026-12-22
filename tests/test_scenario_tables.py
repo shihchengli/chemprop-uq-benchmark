@@ -1,5 +1,7 @@
 """The systematic-noise tables of the manuscript (uqbench.scenario_tables)."""
 
+import re
+
 import pandas as pd
 import pytest
 
@@ -134,3 +136,17 @@ def test_the_command_is_registered(capsys, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     main(["--root", str(tmp_path), "scenario-tables", str(path), "--write"])
     assert "& 1.00 & 11.00 & 21.00" in path.read_text()
+
+
+def test_a_raw_method_with_molecules_without_a_finite_standard_deviation_has_an_unbounded_mean():
+    """The evidential variance is infinite for some molecules, so the mean is not a number; a conformalized interval that collapsed is left out of the mean instead."""
+    table = measures()
+    mark = (table["scenario"] == "noise20_nitrogen") & (table["group"] == "True") & (table["grouping"] == "noise")
+    table.loc[mark & (table["method"] == "evidential") & (table["calibration"] == "raw"), "n_unusable_sigma"] = 5
+    table.loc[mark & (table["method"] == "quantile") & (table["calibration"] == "conformal"), "n_unusable_sigma"] = 2
+    values = noise_values(table, "noise20_nitrogen")["True"]
+    names = [name for name, _, _ in scenario_tables.COLUMNS]
+    assert values[names.index("Evidential")] == r"$\infty$"
+    assert all(re.fullmatch(r"-?\d+\.\d\d", value) for name, value in zip(names, values) if name != "Evidential")  # CQR keeps its mean
+    _, notes = update_noise_tables(manuscript(), table)
+    assert any("Evidential" in note and "unbounded" in note for note in notes) and any("CQR" in note and "left out" in note for note in notes)
