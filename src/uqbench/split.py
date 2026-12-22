@@ -37,7 +37,7 @@ from rdkit import Chem
 from rdkit.Chem import rdFingerprintGenerator
 
 from .clean import verify_processed
-from .config import load_config
+from .config import load_config, partitioned
 from .reports import read_rows, summary_has, write_if_changed, write_row, write_summary
 
 SPLITS_CONFIG = Path("config") / "splits.yaml"
@@ -208,11 +208,11 @@ def split_all(
     parameters = scheme_parameters(load_split_parameters(root), scheme)
     directory, report_dir, report = splits_dir(scheme), split_report_dir(scheme), split_report(scheme)
     config = load_config(root)["datasets"]
-    # A dataset marked ``split: false`` keeps a partition of its own.
-    datasets = [name for name, spec in config.items() if spec.get("split", True)]
+    # A dataset marked ``split: false`` keeps a partition of its own; one with ``schemes`` exists in those schemes only.
+    datasets = partitioned(config, scheme)
     unsplit = sorted(set(names or []) - set(datasets))
     if unsplit:
-        raise ValueError(f"not partitioned by this stage: {', '.join(unsplit)}")
+        raise ValueError(f"not partitioned by this stage in the scheme {scheme}: {', '.join(unsplit)}")
     all_match = True
     recorded = read_rows(root, report_dir) if check else {}
     if check and not names and (root / directory).exists():

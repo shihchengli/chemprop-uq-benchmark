@@ -243,7 +243,7 @@ def test_predictions_are_added_model_by_model_and_never_redone(root, monkeypatch
 
     asked = []
 
-    def fake_models(root, jobs, frame, targets, dropout_samples):
+    def fake_models(root, jobs, frame, targets, dropout_samples, part=""):
         for job in jobs:
             asked.append(job.model)
             yield job, {name: np.full((len(frame), len(targets)), 0.5) for name in predict.output_columns(job)}
@@ -354,7 +354,7 @@ def test_the_validation_molecules_are_predicted_apart_from_the_held_back_ones(ro
     assert not set(validation["id"]) & set(predict.held_back_frame(root, "example", 0)["id"])
     assert predict.prediction_frame(root, "example", 0, "cluster").equals(predict.held_back_frame(root, "example", 0))
 
-    def fake_models(root, jobs, frame, targets, dropout_samples):
+    def fake_models(root, jobs, frame, targets, dropout_samples, part=""):
         for job in jobs:
             yield job, {name: np.full((len(frame), len(targets)), 0.5) for name in predict.output_columns(job)}
 
@@ -398,3 +398,210 @@ def test_the_discovery_molecules_of_a_dataset_are_those_of_the_dataset_it_names(
     assert dict(zip(frame["smiles"], frame["y"])) == {"CCCC": 0.5, "CCCCC": 0.7} and set(frame["subset"]) == {predict.DISCOVERY_SUBSET}
     with pytest.raises(ValueError, match="no part"):
         predict.prediction_frame(root, "extra", 0, "cluster", part="discovery")
+
+
+# ---- parts of the predictions: states, input files and the command of a worker ---------------------------------
+
+
+def trained_example(root, methods, discovery: bool = False):
+    """Clean and split the example dataset and give it finished (fake) models of the named methods in repeat 0."""
+    import json
+
+    from uqbench import train
+
+    if discovery:
+        extra = "SMILES,value\nCCCC,0.5\nCCCCC,0.7\n"
+        (root / "data" / "extra.csv").write_text(extra)
+        config = yaml.safe_load((root / "config" / "datasets.yaml").read_text())
+        config["sources"]["extra"] = {"path": "data/extra.csv", "sha256": sha256(extra)}
+        config["datasets"]["extra"] = {"source": "extra", "smiles": "SMILES", "targets": {"y": "value"}, "split": False}
+        config["datasets"]["example"]["discovery"] = "extra"
+        (root / "config" / "datasets.yaml").write_text(yaml.safe_dump(config))
+    clean_all(root)
+    split_all(root)
+    tasks = {"mve": {"task": "regression-mve"}, "dropout": {"task": "regression", "options": {"dropout": 0.1}}}
+    settings = {"repeats": 1, "epochs": 3, "prediction": {"dropout_samples": 10}, "methods": {name: tasks[name] for name in methods}}
+    (root / "config" / "training.yaml").write_text(yaml.safe_dump(settings))
+    train.write_fold(root, "example", 0)
+    jobs = train.list_jobs(root)
+    for job in jobs:
+        (root / job.path).mkdir(parents=True)
+        (root / job.path / "job.json").write_text(json.dumps(train.job_plan(root, job) | {"model_sha256": "m"}))
+    return jobs
+
+
+def fake_predictions(monkeypatch):
+    import numpy as np
+
+    from uqbench import predict
+
+    def fake_models(root, jobs, frame, targets, dropout_samples, part=""):
+        for job in jobs:
+            yield job, {name: np.full((len(frame), len(targets)), 0.5) for name in predict.output_columns(job)}
+
+    monkeypatch.setattr(predict, "predict_models", fake_models)
+
+
+def test_a_part_that_no_longer_matches_is_a_conflict_and_not_an_error(root, monkeypatch):
+    from uqbench import predict, store
+
+    (job,) = trained_example(root, ["mve"])
+    fake_predictions(monkeypatch)
+    predict.predict_fold(root, "example", 0)
+    predict.predict_fold(root, "example", 0, part="validation")
+    assert predict.model_state(root, job, part="validation") == "done"
+    assert len(predict.write_manifest(root)) == 4
+    with open(root / "data" / "processed" / "example.csv", "a") as file:  # the cleaned file changes
+        file.write("x\n")
+    for part in ("", "validation"):
+        assert predict.model_state(root, job, part=part) == "conflict"
+    manifest = predict.write_manifest(root)  # keeps the lines it has and does not stop
+    assert manifest["model"].tolist() == ["keys", "mve", "validation/keys", "validation/mve"]
+    assert store.listed(root, "cluster") == {("example", 0, name) for name in ("keys", "mve", "validation/keys", "validation/mve")}
+
+
+def test_the_molecules_of_a_part_are_built_once_for_all_the_models_of_a_repeat(root, monkeypatch):
+    from uqbench import predict
+
+    jobs = trained_example(root, ["mve", "dropout"])
+    fake_predictions(monkeypatch)
+    predict.predict_fold(root, "example", 0, part="validation")
+    calls = []
+    original = predict.prediction_frame
+    monkeypatch.setattr(predict, "prediction_frame", lambda *args, **kwargs: calls.append(args) or original(*args, **kwargs))
+    states = predict.fold_states(root, "example", 0, "cluster", "validation")
+    assert set(states.values()) == {"done"} and len(states) == len(jobs) == 2
+    assert len(calls) == 1
+    calls.clear()
+    predict.write_manifest(root)
+    assert len(calls) <= 2  # the validation part of the repeat, once for all its models (and nothing else)
+
+
+def test_two_parts_of_a_repeat_do_not_share_their_input_file(root):
+    from uqbench import predict
+
+    (job,) = trained_example(root, ["mve"])
+    paths = {part: predict.input_file(root, job, part) for part in ("", "validation", "discovery")}
+    assert len(set(paths.values())) == 3
+    assert all(path.name == "molecules.input.csv" for path in paths.values())
+
+
+def test_a_discovery_set_that_shares_a_molecule_with_its_dataset_is_refused(root):
+    from uqbench import predict
+
+    trained_example(root, ["mve"], discovery=True)
+    assert len(predict.prediction_frame(root, "example", 0, "cluster", part="discovery")) == 2
+    extra = "SMILES,value\nCCCC,0.5\nOCC,1.0\n"  # OCC is also in the dataset, written as CCO
+    (root / "data" / "extra.csv").write_text(extra)
+    config = yaml.safe_load((root / "config" / "datasets.yaml").read_text())
+    config["sources"]["extra"]["sha256"] = sha256(extra)
+    (root / "config" / "datasets.yaml").write_text(yaml.safe_dump(config))
+    clean_all(root, ["extra"])
+    with pytest.raises(ValueError, match="share"):
+        predict.prediction_frame(root, "example", 0, "cluster", part="discovery")
+
+
+def test_the_discovery_set_of_the_antibiotic_dataset_shares_no_molecule_with_it():
+    """The files of the repository: no Broad molecule is a Stokes molecule, by the identifier of the benchmark."""
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    repository = Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        shutil.copytree(repository / "config", root / "config")
+        shutil.copytree(repository / "data" / "external", root / "data" / "external")
+        clean_all(root, ["stokes", "stokes_discovery"], summary=False)
+        stokes = pd.read_csv(root / "data" / "processed" / "stokes.csv")
+        broad = pd.read_csv(root / "data" / "processed" / "stokes_discovery.csv")
+    assert len(broad) == 162 and len(stokes) == 341
+    assert not set(stokes["id"]) & set(broad["id"])
+
+
+def test_a_worker_is_given_the_part_and_the_featurizers_of_the_model_are_the_ones_it_was_trained_with(monkeypatch):
+    from pathlib import Path
+
+    from uqbench import predict
+
+    calls = []
+    monkeypatch.setattr(predict, "predict_fold", lambda *args: calls.append(args))
+    for part in ("", "validation"):
+        command = predict.fold_command(Path("/r"), "d", 3, "random", part)
+        predict.main(command[command.index("uqbench.predict") + 1 :])
+    assert calls == [(Path("/r"), "d", 3, "random", ""), (Path("/r"), "d", 3, "random", "validation")]
+    assert predict.featurizers_of({"options": {"molecule-featurizers": "v1_rdkit_2d_normalized"}}) == ["v1_rdkit_2d_normalized"]
+    assert predict.featurizers_of({"options": {"dropout": 0.1}}) == []
+
+
+def test_predicting_a_part_is_planned_only_for_the_datasets_that_have_it(root, monkeypatch, capsys):
+    from uqbench import predict
+
+    trained_example(root, ["mve"])
+    assert predict.predict_all(root, part="validation", dry_run=True) is False  # the validation molecules wait for their predictions
+    assert "1 to predict" in capsys.readouterr().out
+    assert predict.predict_all(root, part="discovery", dry_run=True) is True  # the example has no discovery set
+    assert "0 models in 0 repeats" in capsys.readouterr().out
+
+
+# ---- a dataset that exists in some schemes only ---------------------------------------------------------------
+
+
+def test_a_dataset_restricted_to_some_schemes_is_partitioned_and_trained_only_there(root):
+    from uqbench import split, train
+    from uqbench.config import load_config, partitioned
+
+    config = yaml.safe_load((root / "config" / "datasets.yaml").read_text())
+    config["datasets"]["example"]["schemes"] = ["random"]
+    (root / "config" / "datasets.yaml").write_text(yaml.safe_dump(config))
+    datasets = load_config(root)["datasets"]
+    assert partitioned(datasets, "random") == ["example"] and partitioned(datasets, "cluster") == []
+    clean_all(root)
+    (root / "config" / "training.yaml").write_text(yaml.safe_dump({"repeats": 1, "epochs": 3, "methods": {"mve": {"task": "regression-mve"}}}))
+    assert len(train.list_jobs(root, scheme="random")) == 1 and train.list_jobs(root, scheme="cluster") == []
+    assert split.split_all(root, scheme="cluster", check=True)  # nothing to compare: the check does not fail
+    with pytest.raises(ValueError, match="not partitioned by this stage"):
+        split.split_all(root, ["example"], scheme="cluster")
+    with pytest.raises(ValueError, match="not trained by this stage"):
+        train.list_jobs(root, ["example"], scheme="cluster")
+    split.split_all(root, scheme="random")
+    assert (root / "data" / "splits" / "random" / "example.csv").exists() and not (root / "data" / "splits" / "cluster" / "example.csv").exists()
+
+
+def test_the_antibiotic_datasets_of_the_repository_are_in_the_random_scheme_only():
+    from pathlib import Path
+
+    from uqbench import train
+
+    repository = Path(__file__).resolve().parents[1]
+    assert any(job.dataset == "stokes" for job in train.list_jobs(repository, scheme="random"))
+    assert not any(job.dataset == "stokes" for job in train.list_jobs(repository, scheme="cluster"))
+
+
+# ---- mistakes in the configuration are reported ---------------------------------------------------------------
+
+
+def test_settings_for_a_dataset_that_is_not_configured_are_an_error(root):
+    from uqbench import train
+
+    clean_all(root)
+    settings = {"repeats": 1, "epochs": 3, "methods": {"mve": {"task": "regression-mve"}}, "datasets": {"exmaple": {"chemprop_options": {"depth": 2}}}}
+    (root / "config" / "training.yaml").write_text(yaml.safe_dump(settings))
+    with pytest.raises(ValueError, match="exmaple"):
+        train.list_jobs(root)
+
+
+def test_predicting_a_part_that_a_named_dataset_does_not_have_is_an_error(root):
+    from uqbench import predict
+
+    trained_example(root, ["mve"])
+    with pytest.raises(ValueError, match="no part 'discovery'"):
+        predict.predict_all(root, ["example"], part="discovery", dry_run=True)
+
+
+def test_cleaning_says_that_a_dataset_was_downsampled(root, capsys):
+    config = yaml.safe_load((root / "config" / "datasets.yaml").read_text())
+    config["datasets"]["example"]["downsample"] = {"target": "y", "above": 2.0, "fraction": 0.5, "seed": 0}
+    (root / "config" / "datasets.yaml").write_text(yaml.safe_dump(config))
+    clean_all(root)
+    assert "downsampled: every molecule with y at or below 2.0 and 50% of the others" in capsys.readouterr().out

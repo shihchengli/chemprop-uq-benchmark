@@ -139,3 +139,9 @@ def test_the_antibiotic_dataset_is_trained_with_the_rdkit_features_and_the_study
     assert jobs["evidential"]["v-kl"] == "0.1" and jobs["evidential"]["loss-function"] == "evidential-v1"
     other = {job.model: dict(job.options) for job in list_jobs(root, ["delaney"], [0], "random")}
     assert "molecule-featurizers" not in other["mve"] and other["evidential"]["v-kl"] == "0.2"  # the other datasets are as before
+
+
+def test_a_dataset_cannot_set_its_epochs_apart_from_the_top_level_setting():
+    training = {"epochs": 100, "methods": {"mve": {"task": "regression-mve"}}, "datasets": {"d": {"chemprop_options": {"epochs": 30}}}}
+    with pytest.raises(ValueError, match="epochs"):
+        dataset_training(training, "d")

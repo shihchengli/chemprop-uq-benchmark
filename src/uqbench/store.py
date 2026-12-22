@@ -174,8 +174,9 @@ def write_manifest(root: Path, scheme: str, entries: list[tuple[str, int, str]],
 
 
 def manifest_folds(root: Path, scheme: str = DEFAULT_SCHEME, datasets: list[str] | None = None) -> list[tuple[str, int]]:
-    """Return the (dataset, repeat) that have predictions in the manifest, in its order."""
+    """Return the (dataset, repeat) that have predictions of the held-back molecules in the manifest, in its order."""
     manifest = read_manifest(root, scheme)
+    manifest = manifest[manifest["model"].map(part_of) == ""]
     folds = dict.fromkeys(zip(manifest["dataset"], manifest["repeat"].astype(int)))
     return [fold for fold in folds if datasets is None or not datasets or fold[0] in datasets]
 

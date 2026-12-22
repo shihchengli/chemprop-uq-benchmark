@@ -151,3 +151,15 @@ def test_a_raw_method_with_molecules_without_a_finite_standard_deviation_has_an_
     assert all(re.fullmatch(r"-?\d+\.\d\d", value) for name, value in zip(names, values) if name != "Evidential")  # CQR and QR keep their means
     _, notes = update_noise_tables(manuscript(), table)
     assert any("Evidential" in note and "unbounded" in note for note in notes) and any("CQR" in note and "left out" in note for note in notes)
+
+
+def test_a_table_of_measures_from_before_the_count_of_infinite_sigmas_is_refused_with_the_way_out(tmp_path):
+    from uqbench.scenario_tables import update_manuscript
+
+    root = tmp_path
+    (root / "results" / "controlled").mkdir(parents=True)
+    measures().drop(columns="n_infinite_sigma").to_csv(root / "results" / "controlled" / "metrics_groups.csv", index=False)
+    manuscript = root / "main.tex"
+    manuscript.write_text("text\n")
+    with pytest.raises(ValueError, match="scenario-metrics"):
+        update_manuscript(root, manuscript)

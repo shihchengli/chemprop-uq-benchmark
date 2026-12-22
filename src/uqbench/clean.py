@@ -354,7 +354,9 @@ def clean_all(root: Path, names: list[str] | None = None, check: bool = False, s
             print(f"{name}: {'matches' if matches else 'DIFFERS FROM'} {REPORT_FILE} and {output.relative_to(root)}")
             all_match &= matches
             continue
-        print(f"{name}: {row['rows_raw']} rows -> {row['molecules']} molecules")
+        rule = config["datasets"][name].get("downsample")
+        kept = f" (downsampled: every molecule with {rule['target']} at or below {rule['above']} and {rule['fraction']:.0%} of the others)" if rule else ""
+        print(f"{name}: {row['rows_raw']} rows -> {row['molecules']} molecules{kept}")
         write_row(root, REPORT_DIR, row)
     if not check and summary:
         write_summary(root, REPORT_DIR, REPORT_FILE, list(config["datasets"]))

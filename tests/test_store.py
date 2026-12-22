@@ -209,3 +209,11 @@ def test_a_part_without_files_in_the_manifest_is_an_error_and_an_altered_file_is
     path.write_text(path.read_text().replace("0.5", "0.6"))
     with pytest.raises(PredictionError, match="differs from the manifest"):
         store.load_predictions(tmp_path, "cluster", "example", 0, part="validation")
+
+
+def test_a_repeat_that_has_only_a_part_in_the_manifest_has_no_held_back_predictions(tmp_path):
+    store.write_keys(tmp_path, "cluster", "example", 0, VALIDATION_KEYS, {}, "validation")
+    store.write_model(tmp_path, "cluster", "example", 0, "mve", VALIDATION_MVE, {}, "validation")
+    store.write_manifest(tmp_path, "cluster", [("example", 0, "validation/mve")])
+    assert len(store.read_manifest(tmp_path, "cluster")) == 2
+    assert store.manifest_folds(tmp_path, "cluster") == []

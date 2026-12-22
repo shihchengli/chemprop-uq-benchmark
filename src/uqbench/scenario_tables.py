@@ -107,7 +107,10 @@ def update_manuscript(root: Path, manuscript: Path, write: bool = False) -> bool
     if not path.exists():
         raise FileNotFoundError(f"{path} not found. Run `uqbench scenario-metrics` first.")
     old = manuscript.read_text()
-    new, notes = update_noise_tables(old, pd.read_csv(path))
+    measures = pd.read_csv(path)
+    if "n_infinite_sigma" not in measures:
+        raise ValueError(f"{path} was written before the count of infinite standard deviations existed. Run `uqbench scenario-metrics` again.")
+    new, notes = update_noise_tables(old, measures)
     print("\n".join(notes), end="\n\n")
     if new == old:
         print("The tables are up to date.")

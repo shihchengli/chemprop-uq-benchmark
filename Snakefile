@@ -34,7 +34,7 @@ from snakemake.exceptions import WorkflowError
 
 from uqbench import figures as figure_code
 from uqbench import store
-from uqbench.config import load_config, source_path
+from uqbench.config import load_config, partitioned, source_path
 from uqbench.metrics import ANALYSIS_CONFIG, FORMAT as METRICS_FORMAT
 from uqbench.controlled_figures import CONTROLLED_FIGURES
 from uqbench.scenarios import SCHEME as CONTROLLED
@@ -45,13 +45,18 @@ CONFIG = load_config(ROOT)
 SOURCES = CONFIG["sources"]
 DATASETS = CONFIG["datasets"]
 PARTITIONED = [name for name, spec in DATASETS.items() if spec.get("split", True)]
+# The partitioned datasets of each scheme (a dataset can exist in some schemes only).
+PARTITIONED_BY = {scheme: partitioned(DATASETS, scheme) for scheme in load_split_parameters(ROOT)["schemes"]}
 SPLITS = load_split_parameters(ROOT)
 SCHEMES = SPLITS["schemes"]
 ANALYSIS = str(ANALYSIS_CONFIG)
-# The prediction files that the manifest of each scheme lists, by (dataset, repeat).
+# The prediction files of the held-back molecules that the manifest of each scheme lists, by (dataset, repeat).
+# The parts of the predictions (validation, discovery) are not inputs of the analysis.
 PREDICTIONS = {scheme: {} for scheme in SCHEMES}
 for _scheme in SCHEMES:
     for _row in store.read_manifest(ROOT, _scheme).itertuples():
+        if store.part_of(_row.model):
+            continue
         _file = store.model_file(_scheme, _row.dataset, int(_row.repeat), _row.model)
         PREDICTIONS[_scheme].setdefault((_row.dataset, int(_row.repeat)), []).append(str(_file))
 # The repeats that have predictions.
@@ -144,7 +149,7 @@ rule data:
     """All cleaned datasets and their partitions in every scheme."""
     input:
         expand("data/processed/{dataset}.csv", dataset=DATASETS),
-        expand("data/splits/{scheme}/{dataset}.csv", scheme=SCHEMES, dataset=PARTITIONED),
+        [f"data/splits/{scheme}/{dataset}.csv" for scheme in SCHEMES for dataset in PARTITIONED_BY[scheme]],
         "data/reports/cleanup_summary.csv",
         expand("data/reports/{scheme}/split_summary.csv", scheme=SCHEMES),
 
@@ -206,7 +211,7 @@ rule summaries:
     """Assemble the summary reports from the per-dataset report files."""
     input:
         expand("data/reports/cleanup/{dataset}.csv", dataset=DATASETS),
-        expand("data/reports/{scheme}/splits/{dataset}.csv", scheme=SCHEMES, dataset=PARTITIONED),
+        [f"data/reports/{scheme}/splits/{dataset}.csv" for scheme in SCHEMES for dataset in PARTITIONED_BY[scheme]],
     output:
         "data/reports/cleanup_summary.csv",
         expand("data/reports/{scheme}/split_summary.csv", scheme=SCHEMES),
@@ -296,6 +301,7 @@ rule figure:
 CONTROLLED_FILES = [
     str(store.model_file(CONTROLLED, row.dataset, int(row.repeat), row.model))
     for row in store.read_manifest(ROOT, CONTROLLED).itertuples()
+    if not store.part_of(row.model)  # the parts of the predictions are not inputs of the analysis
 ]
 
 

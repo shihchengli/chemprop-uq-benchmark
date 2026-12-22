@@ -98,6 +98,23 @@ def test_only_the_analysis_is_planned_and_a_change_of_settings_is_noticed_withou
     assert planned(run(copy, "-n", "metrics").stdout)["evaluate"] == 2
 
 
+def test_the_parts_of_the_predictions_are_not_inputs_of_the_analysis(copy):
+    """A manifest that lists a validation part plans the same analysis, with or without the files of the part."""
+    with_predictions(copy)
+    before = planned(run(copy, "-n", "metrics").stdout)
+    manifest = store.read_manifest(copy, "cluster")
+    models = [model for model in manifest["model"] if model != "keys"]
+    keys = pd.DataFrame({"id": ["a"], "subset": [2], "target": ["logSolubility"], "y": ["1"]})
+    store.write_keys(copy, "cluster", "delaney", 0, keys, {}, "validation")
+    store.write_model(copy, "cluster", "delaney", 0, models[0], pd.DataFrame({f"{models[0]}_mean": ["1"]}), {}, "validation")
+    store.write_manifest(copy, "cluster", [("delaney", 0, model) for model in models] + [("delaney", 0, f"validation/{models[0]}")])
+    assert len(store.read_manifest(copy, "cluster")) == len(manifest) + 2
+    assert planned(run(copy, "-n", "metrics").stdout) == before == {"evaluate": 2, "metric_tables": 2, "metrics": 1}
+    shutil.rmtree(copy / "predictions" / "cluster" / "delaney" / "repeat_0" / "validation")  # a copy that has the held-back files only
+    result = run(copy, "-n", "metrics")
+    assert result.returncode == 0 and planned(result.stdout) == before, result.stderr[-1500:]
+
+
 def test_training_and_prediction_have_one_command_each(capsys):
     from uqbench.cli import main
 

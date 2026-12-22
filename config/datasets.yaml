@@ -286,6 +286,8 @@ datasets:
     downsample: {target: od600, above: 0.2, fraction: 0.1, seed: 0}
     # The molecules these models are also used on, which they are not trained on.
     discovery: stokes_discovery
+    # The study partitioned the molecules at random only.
+    schemes: [random]
   # The discovery set: molecules that no model is trained on. It is not
   # partitioned; its predictions are made by the models of `stokes`
   # (`uqbench predict --part discovery`).

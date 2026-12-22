@@ -44,7 +44,7 @@ import pandas as pd
 import yaml
 
 from .clean import species_columns, verify_processed
-from .config import load_config
+from .config import load_config, partitioned
 from .download import sha256_of, verify
 from .reports import read_rows
 from .scenarios import SCHEME as CONTROLLED
@@ -141,6 +141,8 @@ def dataset_training(training: dict, dataset: str) -> dict:
     The configuration itself is not changed.
     """
     own = training.get("datasets", {}).get(dataset, {})
+    if "epochs" in own.get("chemprop_options", {}):
+        raise ValueError(f"{dataset}: the number of epochs is the same for every dataset; set `epochs` at the top level of the configuration")
     methods = {
         method: spec | {"options": spec.get("options", {}) | own.get("methods", {}).get(method, {}).get("options", {})}
         if method in own.get("methods", {})
@@ -186,10 +188,13 @@ def list_jobs(
         raise ValueError(f"unknown split scheme '{scheme}'")
     training = load_training(root)
     config = load_config(root)["datasets"]
-    split = [name for name, spec in config.items() if spec.get("split", True)]
+    stray = sorted(set(training.get("datasets", {})) - set(config))
+    if stray:
+        raise ValueError(f"settings for datasets that are not configured: {', '.join(stray)}")
+    split = partitioned(config, scheme)
     unknown = sorted(set(datasets or []) - set(split))
     if unknown:
-        raise ValueError(f"not trained by this stage: {', '.join(unknown)}")
+        raise ValueError(f"not trained by this stage in the scheme {scheme}: {', '.join(unknown)}")
     points = dataset_sizes(root)
     jobs = []
     for dataset in datasets or split:

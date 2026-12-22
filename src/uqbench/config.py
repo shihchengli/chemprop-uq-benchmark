@@ -17,6 +17,15 @@ def load_config(root: Path) -> dict:
         return yaml.safe_load(file)
 
 
+def partitioned(datasets: dict, scheme: str) -> list[str]:
+    """Return the datasets that a split scheme partitions and trains on, in the order of the configuration.
+
+    A dataset marked ``split: false`` keeps a partition of its own, and one with
+    ``schemes: [...]`` exists in those schemes only.
+    """
+    return [name for name, spec in datasets.items() if spec.get("split", True) and scheme in spec.get("schemes", [scheme])]
+
+
 def source_path(root: Path, source: dict) -> Path:
     """Return where a source file lives: in the repository or under ``data/raw``."""
     if "path" in source:
