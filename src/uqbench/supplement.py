@@ -1,5 +1,6 @@
 """Check data files kept in the repository against the supplementary tables they were taken from."""
 
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -11,40 +12,60 @@ from .xlsx import read_xlsx
 SHOWN = 20  # differences printed for a file
 
 
+NUMBER = re.compile(r"[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?")
+
+
 def rebuild(sheets: dict[str, list[list[str]]], spec: dict, columns: list[str]) -> pd.DataFrame:
     """Return the ``columns`` of one sheet, as text, in the order of the sheet.
 
     ``spec`` names the sheet (``sheet``) and the row of the column names (``header``, counted from 1). With
-    ``keep_filled``, only the rows with a value in that column are kept. Rows that are empty are dropped.
+    ``keep_filled``, only the rows with a value in that column (which need not be one of ``columns``) are kept. Rows
+    that are empty are dropped.
     """
+    if spec["sheet"] not in sheets:
+        raise ValueError(f"the workbook has no sheet '{spec['sheet']}'; its sheets are: {', '.join(sheets)}")
     rows = sheets[spec["sheet"]]
+    if not 1 <= spec["header"] <= len(rows):
+        raise ValueError(f"sheet {spec['sheet']} has {len(rows)} rows, so its header cannot be row {spec['header']}")
     names = list(rows[spec["header"] - 1])
-    for column in columns:
+
+    def position(column: str) -> int:
         if column not in names:
             raise ValueError(f"sheet {spec['sheet']} has no column '{column}' (it has: {', '.join(n for n in names if n)})")
-    positions = [names.index(column) for column in columns]
-    body = [[(row + [""] * len(names))[position] for position in positions] for row in rows[spec["header"]:] if any(row)]
-    frame = pd.DataFrame(body, columns=columns, dtype=str)
-    if "keep_filled" in spec:
-        frame = frame[frame[spec["keep_filled"]] != ""].reset_index(drop=True)
-    return frame
+        if names.count(column) > 1:
+            raise ValueError(f"the column '{column}' is in sheet {spec['sheet']} twice")
+        return names.index(column)
+
+    positions = [position(column) for column in columns]
+    keep = position(spec["keep_filled"]) if "keep_filled" in spec else None
+    width = len(names)
+    body = [
+        [(row + [""] * width)[index] for index in positions]
+        for row in rows[spec["header"] :]
+        if any(row) and (keep is None or (row + [""] * width)[keep] != "")
+    ]
+    return pd.DataFrame(body, columns=columns, dtype=str)
 
 
-def same_number(left: str, right: str, tolerance: float) -> bool:
-    """Whether two cells hold numbers that differ by no more than ``tolerance`` (or are both empty)."""
-    if left == "" or right == "":
-        return left == right
-    try:
-        return abs(float(left) - float(right)) <= tolerance
-    except ValueError:
+def same_number(left: str, right: str, tolerance: float | dict) -> bool:
+    """Whether two cells agree: the same text, or numbers that differ by no more than the tolerance.
+
+    The tolerance is an absolute one (a number), or ``{absolute, relative}``: a difference may be up to ``absolute``
+    plus ``relative`` times the larger value. Only text that is a plain number is read as one.
+    """
+    if left == right:
+        return True
+    if not (NUMBER.fullmatch(left) and NUMBER.fullmatch(right)):
         return False
+    absolute, relative = (tolerance, 0.0) if not isinstance(tolerance, dict) else (tolerance.get("absolute", 0.0), tolerance.get("relative", 0.0))
+    return abs(float(left) - float(right)) <= absolute + relative * max(abs(float(left)), abs(float(right)))
 
 
-def discrepancies(rebuilt: pd.DataFrame, file: pd.DataFrame, numbers: dict[str, float]) -> list[str]:
+def discrepancies(rebuilt: pd.DataFrame, file: pd.DataFrame, numbers: dict[str, float | dict]) -> list[str]:
     """Return a line for each way the rows of the file differ from those rebuilt from the supplement.
 
-    The rows are compared in order. A column in ``numbers`` is compared as a number, with that tolerance; any other
-    column as text.
+    The rows are compared in order. A column in ``numbers`` is compared as a number, with that tolerance (see
+    :func:`same_number`); any other column as text.
     """
     if len(rebuilt) != len(file):
         return [f"{len(rebuilt)} rows in the supplement, {len(file)} in the file"]

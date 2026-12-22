@@ -238,6 +238,17 @@ def interval_metrics(y: np.ndarray, lower: np.ndarray, upper: np.ndarray, alpha:
     }
 
 
+def quantile_bounds(lower: np.ndarray, upper: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return the bounds of quantile intervals in order: the lower value of each pair first.
+
+    Chemprop's quantile regression gives the two bounds as separate outputs and nothing keeps the lower one below the
+    upper one, so a pair can come out inverted. Sorting the pair is the rearrangement of crossing quantiles
+    (Chernozhukov, Fernandez-Val and Galichon, Econometrica 2010): it keeps the midpoint, and gives a pair at least as
+    close to the true quantiles as the inverted one. A pair that is not a number stays so.
+    """
+    return np.minimum(lower, upper), np.maximum(lower, upper)
+
+
 def conformalize(y: np.ndarray, lower: np.ndarray, upper: np.ndarray, calibration: np.ndarray, alpha: float):
     """Move both ends of the intervals by the conformal quantile of ``max(lower - y, y - upper)``."""
     shift = conformal_quantile(np.maximum(lower - y, y - upper)[calibration], alpha)

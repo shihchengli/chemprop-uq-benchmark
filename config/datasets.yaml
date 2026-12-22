@@ -94,9 +94,12 @@ sources:
   # Table S1B (every row) and Table S2B (the rows with a measured
   # Mean_Inhibition), checked by `uqbench verify-stokes` against the workbooks
   # below. S2B ranks 4,496 Hub molecules by the prediction score of the model
-  # of the paper: the 162 are the 99 best ranked (ranks 1 to 103) and the 63
-  # worst ranked (rank 4,434 and below), so they are not a random sample. Their
-  # structures are also those of the Hub release below (`uqbench verify-hub`).
+  # of the paper: the 162 are the 99 measured among the 103 best ranked (four
+  # of them have no measurement) and the 63 worst ranked (rank 4,434 and
+  # below), so they are not a random sample. Their structures are also those
+  # of the Hub release below (`uqbench verify-hub`). The file has ClinTox
+  # rounded (to 9 decimals or to 3 significant digits), and the workbook does
+  # not: hence its tolerance.
   stokes_ecoli:
     path: data/external/stokes_ecoli_growth_inhibition.csv
     sha256: 03b26d474d0f5135921793b93542be54b8ba80ed1d50fc87f2c594517fe36f78
@@ -113,7 +116,7 @@ sources:
       sheet: S2B
       header: 2
       keep_filled: Mean_Inhibition  # the Hub molecules that were measured
-      numbers: {Mean_Inhibition: 1.0e-12, "ClinTox (low = less predicted toxicity)": 1.0e-7}
+      numbers: {Mean_Inhibition: 1.0e-12, "ClinTox (low = less predicted toxicity)": {absolute: 1.0e-9, relative: 5.0e-3}}
     hub:
       source: repurposing_hub_samples_20180907
       id: Broad_ID

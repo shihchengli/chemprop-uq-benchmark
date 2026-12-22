@@ -49,8 +49,8 @@ Discovery*, Cell 2020, 180, 688
 
 `uv run uqbench verify-stokes` rebuilds both files from the supplementary workbooks and compares
 them cell by cell, and `uv run uqbench verify-hub` checks the structures against the Hub (see the
-main README). Numbers agree to 1e-12 (`Mean_Inhibition`) and 1e-7 (`ClinTox`), which is what the
-files and the workbooks differ by in how the digits are written.
+main README). `Mean_Inhibition` agrees to 1e-12 (the digits are written differently). The file has
+`ClinTox` rounded, to 9 decimals or to 3 significant digits, so it agrees to 1e-9 plus 0.5% of the value.
 
 **License.** The terms under which the supplementary tables of the paper may be redistributed have
 not been checked. The workbooks themselves are not in the repository.

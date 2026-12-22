@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 import yaml
 
-from uqbench import fetch, supplement
+from uqbench import cli, fetch, supplement
 from uqbench.download import sha256_of
 from uqbench.xlsx import read_xlsx
 
@@ -133,6 +133,7 @@ def test_a_blank_and_a_number_differ():
 
 def make_root(tmp_path, committed_frame, place_workbook=True):
     """A repository with a source file that claims to be a sheet of a workbook that is placed by hand."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "config").mkdir()
     (tmp_path / "data" / "raw").mkdir(parents=True)
     write_workbook(tmp_path / "workbook.xlsx", {"S": SHEET})
@@ -182,3 +183,65 @@ def test_fetching_all_still_stops_at_a_missing_file_that_is_kept_in_the_reposito
     (root / "data" / "file.csv").unlink()
     with pytest.raises(FileNotFoundError, match="file.csv"):
         fetch.fetch_all(root)
+
+
+def test_a_sheet_that_the_workbook_does_not_have_is_named_with_the_ones_it_has(tmp_path):
+    write_workbook(tmp_path / "w.xlsx", {"S": SHEET, "T": SHEET})
+    with pytest.raises(ValueError, match="no sheet 'X'.*S, T"):
+        supplement.rebuild(read_xlsx(tmp_path / "w.xlsx"), SPEC | {"sheet": "X"}, ["id"])
+
+
+def test_a_header_row_beyond_the_sheet_is_reported(tmp_path):
+    write_workbook(tmp_path / "w.xlsx", {"S": SHEET})
+    with pytest.raises(ValueError, match="header"):
+        supplement.rebuild(read_xlsx(tmp_path / "w.xlsx"), SPEC | {"header": 20}, ["id"])
+
+
+def test_a_column_name_that_the_sheet_repeats_is_reported(tmp_path):
+    write_workbook(tmp_path / "w.xlsx", {"S": [["title"], ["id", "id", "value"], ["a", "b", 1.0]]})
+    with pytest.raises(ValueError, match="twice"):
+        supplement.rebuild(read_xlsx(tmp_path / "w.xlsx"), SPEC, ["id", "value"])
+
+
+def test_the_column_that_selects_rows_need_not_be_a_column_of_the_file(tmp_path):
+    write_workbook(tmp_path / "w.xlsx", {"S": SHEET})
+    frame = supplement.rebuild(read_xlsx(tmp_path / "w.xlsx"), SPEC | {"keep_filled": "value"}, ["id", "smiles"])
+    assert frame["id"].tolist() == ["a", "c"] and list(frame.columns) == ["id", "smiles"]
+
+
+def test_the_same_text_is_the_same_value_whatever_it_is_and_only_numbers_are_close():
+    assert supplement.same_number("n/a", "n/a", 1e-9)  # the same text on both sides
+    assert not supplement.same_number("1_0", "10", 1e-9)  # not a number: text only
+    assert not supplement.same_number(" 0.5", "0.5", 1e-9)
+    assert supplement.same_number("1.64E-05", "1.6448862879769799E-5", {"absolute": 1e-9, "relative": 5e-3})  # rounded to 3 digits
+    assert supplement.same_number("6.5e-11", "0", {"absolute": 1e-9, "relative": 5e-3})
+    assert not supplement.same_number("1e-8", "0", {"absolute": 1e-9, "relative": 5e-3})
+    assert not supplement.same_number("0.100", "0.101", {"absolute": 1e-9, "relative": 5e-3})
+
+
+def test_verify_stokes_is_a_command_whose_exit_status_says_whether_the_files_match(tmp_path):
+    root = make_root(tmp_path / "same", committed())
+    with pytest.raises(SystemExit) as same:
+        cli.main(["--root", str(root), "verify-stokes"])
+    assert same.value.code == 0
+    root = make_root(tmp_path / "other", committed(smiles=["CCO", "CCCC"]))
+    with pytest.raises(SystemExit) as other:
+        cli.main(["--root", str(root), "verify-stokes"])
+    assert other.value.code == 1
+
+
+def test_a_workbook_with_another_content_is_reported_and_the_other_sources_are_still_fetched(tmp_path, capsys):
+    root = make_root(tmp_path, committed())
+    (root / "data" / "raw" / "workbook.xlsx").write_bytes(b"<html>an error page</html>")  # not what the checksum pins
+    with pytest.raises(Exception, match="workbook.xlsx"):  # asked for by name: it stops at once
+        fetch.fetch_all(root, ["workbook"])
+    with pytest.raises(Exception, match="workbook"):  # all of them: the others are verified first, and it stops at the end
+        fetch.fetch_all(root)
+    out = capsys.readouterr().out
+    assert "file: verified" in out and "workbook: has another checksum" in out
+
+
+def test_empty_rows_of_a_sheet_are_not_rows_of_the_data(tmp_path):
+    write_workbook(tmp_path / "w.xlsx", {"S": [["title"], ["id", "value"], ["a", 1.0], [], ["b", 2.0], [None, None]]})
+    frame = supplement.rebuild(read_xlsx(tmp_path / "w.xlsx"), SPEC, ["id", "value"])
+    assert frame["id"].tolist() == ["a", "b"]

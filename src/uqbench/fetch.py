@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from .config import load_config, source_path
-from .download import download, verify
+from .download import ChecksumError, download, verify
 
 
 def fetch_source(root: Path, source: dict) -> str:
@@ -19,12 +19,24 @@ def fetch_source(root: Path, source: dict) -> str:
 
 
 def fetch_all(root: Path, names: list[str] | None = None) -> None:
-    """Fetch the named sources, or every source if no names are given."""
+    """Fetch the named sources, or every source if no names are given.
+
+    A source that is placed by hand (``manual``) may be missing when every source is fetched: that is said, and the
+    others go on. One with another checksum is said too, and is an error once the others have been fetched.
+    """
     sources = load_config(root)["sources"]
+    wrong = []
     for name in names or sources:
         try:
             print(f"{name}: {fetch_source(root, sources[name])}")
         except FileNotFoundError:
             if names or "manual" not in sources[name]:  # only a file placed by hand may be missing
                 raise
-            print(f"{name}: not in place. {sources[name]['manual']}")  # a file placed by hand; needed only to verify others
+            print(f"{name}: not in place. {sources[name]['manual']}")  # needed only to verify others
+        except ChecksumError:
+            if names or "manual" not in sources[name]:
+                raise
+            print(f"{name}: has another checksum than the pinned one")
+            wrong.append(name)
+    if wrong:
+        raise ChecksumError(f"{', '.join(wrong)}: not the pinned file; save it again from the publisher")

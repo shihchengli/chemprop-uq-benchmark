@@ -34,7 +34,7 @@ from snakemake.exceptions import WorkflowError
 
 from uqbench import figures as figure_code
 from uqbench import store
-from uqbench.config import load_config, partitioned, source_path
+from uqbench.config import downloadable, load_config, partitioned, source_params, source_path
 from uqbench.metrics import ANALYSIS_CONFIG, FORMAT as METRICS_FORMAT
 from uqbench.controlled_figures import CONTROLLED_FIGURES
 from uqbench.scenarios import SCHEME as CONTROLLED
@@ -61,8 +61,8 @@ for _scheme in SCHEMES:
         PREDICTIONS[_scheme].setdefault((_row.dataset, int(_row.repeat)), []).append(str(_file))
 # The repeats that have predictions.
 FOLDS = {scheme: list(PREDICTIONS[scheme]) for scheme in SCHEMES}
-# Source files that are downloaded (the others are kept in the repository).
-DOWNLOADS = {source["filename"]: name for name, source in SOURCES.items() if "path" not in source}
+# Source files that are downloaded (the others are kept in the repository or placed by hand).
+DOWNLOADS = downloadable(SOURCES)
 
 
 def relative(path):
@@ -187,7 +187,7 @@ checkpoint clean:
         row="data/reports/cleanup/{dataset}.csv",
     params:
         spec=lambda wildcards: DATASETS[wildcards.dataset],
-        source=lambda wildcards: SOURCES[DATASETS[wildcards.dataset]["source"]],
+        source=lambda wildcards: source_params(SOURCES[DATASETS[wildcards.dataset]["source"]]),
     shell:
         "uqbench clean --no-summary {wildcards.dataset}"
 

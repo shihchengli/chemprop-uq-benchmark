@@ -31,3 +31,17 @@ def source_path(root: Path, source: dict) -> Path:
     if "path" in source:
         return root / source["path"]
     return root / RAW_DIR / source["filename"]
+
+
+# Keys of a source that only verify it (`uqbench verify-stokes`, `verify-hub`) or say how to get it: not what cleaning reads.
+VERIFICATION_ONLY = ("supplement", "hub", "manual")
+
+
+def source_params(source: dict) -> dict:
+    """Return the source without what only verifies it: the parameters that make a dataset be cleaned again."""
+    return {key: value for key, value in source.items() if key not in VERIFICATION_ONLY}
+
+
+def downloadable(sources: dict) -> dict[str, str]:
+    """Return filename -> source name for the files that a script downloads (not those kept in the repository or placed by hand)."""
+    return {source["filename"]: name for name, source in sources.items() if "path" not in source and "manual" not in source}

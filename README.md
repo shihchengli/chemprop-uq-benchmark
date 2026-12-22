@@ -523,12 +523,24 @@ the 162 Broad molecules, with the definitions of the notebook of the original st
 ([`src/uqbench/screening.py`](src/uqbench/screening.py)): (a) the RMSE as the least
 confident molecules are left out, (b) the calibration curves, (c) the hit rate (OD600 below
 0.2) of the 50 lowest predictions as the least confident are left out, with the hit rate
-without filtering as a dotted line (the mean of the methods, which differ little). It is
+without filtering as a dash-dotted line (the mean of the methods, which differ little). It is
 drawn in the style of the other figures of the main text, in one row. Each curve is the mean
 over the 5 repeats with its 95% confidence interval. CMVE and CQR are calibrated in each
 repeat on its first held-back subset (`stokes`) or on its validation molecules
 (`stokes-validation`), which gives two versions to compare. Conformalizing does not change
 the ranking of the molecules, so MVE and CMVE, and QR and CQR, overlap in (a) and (c).
+
+Two departures from the notebook. The standard deviation of QR and CQR is that of the
+quantile models at the level `sigma_alpha` of `config/analysis.yaml` (0.3173), because the
+Stokes models have none at 0.3. And the pair of bounds of a quantile model is sorted before
+it is used: Chemprop's quantile regression gives the lower and the upper bound as separate
+outputs and nothing keeps the lower one below the upper one, so some pairs come out inverted
+(80 of the 810 intervals of the discovery molecules, over the 5 repeats, at 0.3173; the
+command prints the count). The notebook squares the signed half-width, which orders QR and
+CQR differently when a pair is inverted. The inverted pairs are narrow (the two outputs differ
+little) and their errors are about the same as the others', so they rank among the most
+confident molecules. Sorting is a repair of the outputs of the models that exist; a head that
+cannot invert them (a softplus on the interval) needs new models.
 
 The figures of the noise experiments (`noise_ga`, `noise_qm9_avg`, `error_curve`) are
 drawn from the controlled experiments (see below). Not drawn: the distribution of the
