@@ -69,12 +69,13 @@ def test_interval_is_students_t_over_the_repeats():
     assert (low + high) / 2 == pytest.approx(3.0) and high - low == pytest.approx(2 * half_width[0])
 
 
-def test_methods_follow_the_sequence_of_the_manuscript_and_keep_the_colors_of_the_original_figures():
+def test_methods_follow_the_sequence_of_the_manuscript_and_have_the_colors_of_the_main_text():
     assert BENCHMARK == ("Ensemble", "Dropout", "Evidential", "MVE", "QR", "CQR")
     assert figures.UNCALIBRATED == ("Ensemble", "Dropout", "Evidential", "MVE", "QR")
     assert (*figures.UNCALIBRATED, *figures.CONFORMAL) == ("Ensemble", "Dropout", "Evidential", "MVE", "QR", "CMVE", "CQR")
     # The color belongs to the method, not to its place in the sequence.
-    assert COLORS == {"Dropout": "C0", "Ensemble": "C1", "MVE": "C2", "Evidential": "C3", "CQR": "C4", "QR": "C5"}
+    assert COLORS == figures.FOREST_COLORS | {"CQR": figures.FOREST_COLORS["QR"]}  # the calibrated method has the color of its counterpart
+    assert set(COLORS) == set(BENCHMARK)
 
 
 def test_every_figure_names_known_datasets(tmp_path):
@@ -178,7 +179,7 @@ def test_calibrated_methods_are_solid_in_the_color_of_their_dashed_uncalibrated_
     assert nominal.tolist() == pytest.approx([0, 0.9, 1]) and per_repeat.tolist() == [pytest.approx([0, 0.9, 1])] * 2
 
 
-@pytest.mark.parametrize("group", ["higher-N", "tdc"])
+@pytest.mark.parametrize("group", ["higher-N", "tdc", "adme", "qm9_co_training"])
 def test_the_groups_drawn_before_and_after_calibration(group):
     uncalibrated = ("Ensemble", "Dropout", "Evidential", "MVE", "QR")
     assert figures.curve_labels(FIGURES[f"rmse_{group}"]) == uncalibrated
@@ -206,7 +207,7 @@ def test_a_legend_that_does_not_fit_in_a_panel_goes_in_one_row_under_the_panels(
 def test_the_summary_of_the_rmse_shows_only_uncalibrated_methods(tmp_path):
     uncalibrated = ("Ensemble", "Dropout", "Evidential", "MVE", "QR")
     assert FIGURES["rmse_1"].methods == uncalibrated
-    assert FIGURES["rmse_2"].methods is None and FIGURES["rmse_1"].conformal == ()
+    assert FIGURES["rmse_2"].methods == uncalibrated and FIGURES["rmse_1"].conformal == FIGURES["rmse_2"].conformal == ()  # as for the other datasets
     rows = []
     for _, dataset, _ in figures.BAR_GROUPS["1"]:
         for method, kind, rmse in [("dropout", "raw", 1.0), ("ensemble", "raw", 1.0), ("mve", "raw", 1.0), ("evidential", "raw", 1.0), ("quantile", "conformal", 6.0), ("quantile", "raw", 11.0)]:
@@ -263,7 +264,7 @@ def sigma_table(tmp_path, column, group="1"):
 def test_the_summaries_of_the_uncertainty_show_the_methods_before_and_after_calibration(tmp_path, monkeypatch, measure):
     figure = FIGURES[f"{measure}_1"]
     assert figures.bar_methods(figure) == SEVEN
-    assert FIGURES[f"{measure}_2"].conformal == () and figures.bar_methods(FIGURES["rmse_1"]) == SEVEN[:5]
+    assert figures.bar_methods(FIGURES[f"{measure}_2"]) == SEVEN and figures.bar_methods(FIGURES["rmse_1"]) == SEVEN[:5]  # the ADME datasets too
     styles = figures.bar_styles(figure)
     assert list(styles) == list(SEVEN)
     assert all(styles[label]["hatch"] for label in SEVEN[:5])  # hatched, as the dashed lines of the curves
@@ -292,10 +293,10 @@ def test_the_summaries_of_the_uncertainty_show_the_methods_before_and_after_cali
     assert box.y0 > max(tops)
 
 
-def test_the_other_bar_charts_are_as_they_were():
-    assert figures.bar_methods(FIGURES["auce_2"]) == BENCHMARK
-    assert figures.bar_methods(FIGURES["spmn_2"]) == ("Ensemble", "Dropout", "Evidential", "MVE", "CQR")
-    assert figures.bar_styles(FIGURES["auce_2"]) == {label: {"color": COLORS[label], "hatch": None} for label in BENCHMARK}
+def test_the_bar_charts_of_the_adme_datasets_are_drawn_as_those_of_the_other_datasets():
+    for measure in ("spmn", "auce", "ence", "nll"):
+        assert figures.bar_styles(FIGURES[f"{measure}_2"]) == figures.bar_styles(FIGURES[f"{measure}_1"])  # uncalibrated hatched, calibrated plain
+    assert FIGURES["auce_2"].legend_row and FIGURES["rmse_2"].legend_row
 
 
 def test_the_rmse_of_every_dataset_in_two_panels(tmp_path, monkeypatch):

@@ -95,7 +95,7 @@ Kinds of figure
         and not that of the original notebooks. In the manuscript, the files
         of the cluster scheme are ``rmse-spmn-cluster-split`` and
         ``calibration-cluster-split``.
-    ``fig_s1_cqr_uncertainty_distribution_alpha_0.3``
+    ``cqr_uncertainty_distribution``
         Distribution of the CQR standard deviation of the test molecules (first
         draw of each repeat), divided by its median in that repeat and pooled.
         The file keeps the manuscript's name; the level is ``sigma_alpha``.
@@ -136,9 +136,6 @@ CONFIDENCE = 0.95
 # (a figure shows those of them it has, in this order).
 VARIANCE_METHODS = {"Ensemble": "ensemble", "Dropout": "dropout", "Evidential": "evidential", "MVE": "mve"}
 BENCHMARK = (*VARIANCE_METHODS, "QR", "CQR")
-# The color belongs to the method, whatever its place in the sequence: those of the original figures,
-# where the methods were in another order (Dropout, Ensemble, MVE, Evidential, CQR, QR).
-COLORS = {"Dropout": "C0", "Ensemble": "C1", "MVE": "C2", "Evidential": "C3", "CQR": "C4", "QR": "C5"}
 # The methods as the models give them, without calibration on the calibration half.
 UNCALIBRATED = (*VARIANCE_METHODS, "QR")
 # Conformally calibrated method -> (method in the interval table, its uncalibrated counterpart).
@@ -200,6 +197,9 @@ RMSE_UNITS |= {dataset: LOG_UNITS for dataset in SIZE_ORDER if dataset not in RM
 FOREST_LANES = (*UNCALIBRATED, *CONFORMAL)
 # Colors of the forest plots (Okabe and Ito), told apart with any color vision. A calibrated method has the color of its counterpart.
 FOREST_COLORS = {"Ensemble": "#D55E00", "Dropout": "#0072B2", "Evidential": "#56B4E9", "MVE": "#009E73", "QR": "#E69F00"}
+# The color belongs to the method, whatever its place in the sequence, in every figure: that of the forest plots, with
+# the color of QR for CQR (a calibrated method has the color of its uncalibrated counterpart).
+COLORS = FOREST_COLORS | {"CQR": FOREST_COLORS["QR"]}
 # measure -> (heading of its panel, value marked by a vertical line)
 FOREST_PANELS = {
     "rmse": ("Normalized RMSE", 1.0),
@@ -210,7 +210,7 @@ FOREST_PANELS = {
 }
 # measure -> (width of the nearly linear part of an inverse hyperbolic sine axis, ends of the axis, ticks)
 ASINH_AXES = {"ence": (0.5, (0.0, 70.0), (0, 0.5, 1, 2, 5, 10, 30)), "nll": (2.0, (-3.0, 3000.0), (0, 2, 5, 10, 30, 100, 1000))}
-DISTRIBUTION = "fig_s1_cqr_uncertainty_distribution_alpha_0.3"
+DISTRIBUTION = "cqr_uncertainty_distribution"
 DISTRIBUTION_COLORS = ("#4f78a1", "#d8a158", "#60997a", "#b07187")
 
 
@@ -286,10 +286,10 @@ FIGURES: dict[str, Curves | Coverage | Bars | Forest | Selected | str] = {
     "cal_higher-N": Curves("cal", "higher-N", methods=UNCALIBRATED, qr_levels=True, conformal=("CMVE", "CQR")),
     "rmse_tdc": Curves("rmse", "tdc", methods=UNCALIBRATED, loc="lower left"),
     "cal_tdc": Curves("cal", "tdc", methods=UNCALIBRATED, qr_levels=True, conformal=("CMVE", "CQR"), legend_row=True),
-    "rmse_adme": Curves("rmse", "adme", loc="lower left", columns=3),
-    "cal_adme": Curves("cal", "adme", anchor=(0.5, 0.45), columns=3),
-    "rmse_qm9_co_training": Curves("rmse", "qm9_co_training"),
-    "cal_qm9_co_training": Curves("cal", "qm9_co_training", loc="upper left"),
+    "rmse_adme": Curves("rmse", "adme", methods=UNCALIBRATED, legend_row=True, columns=3),
+    "cal_adme": Curves("cal", "adme", methods=UNCALIBRATED, qr_levels=True, conformal=("CMVE", "CQR"), legend_row=True, columns=3),
+    "rmse_qm9_co_training": Curves("rmse", "qm9_co_training", methods=UNCALIBRATED, legend_row=True),
+    "cal_qm9_co_training": Curves("cal", "qm9_co_training", methods=UNCALIBRATED, qr_levels=True, conformal=("CMVE", "CQR"), legend_row=True),
     **{f"{measure}_1": Bars(measure, "1", 0.35) for measure in BAR_MEASURES},
     "rmse_1": Bars("rmse", "1", 0.12, methods=UNCALIBRATED, legend_row=True),
     "rmse-15-datasets": Bars("rmse", "all", 0.0, methods=UNCALIBRATED, legend_row=True, rows=2),
@@ -297,7 +297,11 @@ FIGURES: dict[str, Curves | Coverage | Bars | Forest | Selected | str] = {
         f"{measure}_1": Bars(measure, "1", 0.12, methods=UNCALIBRATED, legend_row=True, conformal=tuple(CONFORMAL))
         for measure in ("spmn", "auce", "ence", "nll")
     },
-    **{f"{measure}_2": Bars(measure, "2", 0.4) for measure in BAR_MEASURES},
+    "rmse_2": Bars("rmse", "2", 0.12, methods=UNCALIBRATED, legend_row=True),
+    **{
+        f"{measure}_2": Bars(measure, "2", 0.12, methods=UNCALIBRATED, legend_row=True, conformal=tuple(CONFORMAL))
+        for measure in ("spmn", "auce", "ence", "nll")
+    },
     "rmse-spmn": Forest(("rmse", "spmn"), UNCALIBRATED, (7.0, 4.55), (1.85, 2.55, 2.55), rmse_scale=True),
     "calibration": Forest(("auce", "ence", "nll"), FOREST_LANES, (7.0, 6.9), (0.85, 2, 2, 2)),
     DISTRIBUTION: "distribution",
