@@ -12,6 +12,13 @@ The predictions of a repeat of a dataset are kept in one directory,
 ``keys.json``, ``<model>.json``
     What each file was made from, its number of rows and its checksum.
 
+Predictions of other molecules with the same models are kept in a part: a
+folder of the same directory, named after it (``validation/``), with its own
+``keys.csv`` and one file per model. In the manifest their names carry the
+folder (``validation/keys``, ``validation/mve``). The default part, the
+held-back molecules, is the files of the directory itself; the stages that
+read it never see the files of another part.
+
 A file of this directory is written once. Writing it again with the same
 content changes nothing, and with another content it is refused: the
 predictions of a trained model are a record, and a new model adds a file
@@ -69,6 +76,16 @@ def model_file(scheme: str, dataset: str, repeat: int, model: str) -> Path:
     return repeat_dir(scheme, dataset, repeat) / f"{model}.csv"
 
 
+def part_name(part: str, name: str) -> str:
+    """Return the name of a file in a part (the folder is its prefix); the default part has none."""
+    return f"{part}/{name}" if part else name
+
+
+def part_of(name: str) -> str:
+    """Return the part that a name of the manifest belongs to (empty for the default part)."""
+    return name.rpartition("/")[0]
+
+
 def model_of_column(column: str) -> str:
     """Return the model that an output column of the wide table belongs to."""
     for ending in ENDINGS:
@@ -98,18 +115,20 @@ def _write(root: Path, path: Path, frame: pd.DataFrame, record: dict) -> Path:
     return root / path
 
 
-def write_keys(root: Path, scheme: str, dataset: str, repeat: int, keys: pd.DataFrame, record: dict) -> Path:
-    """Write the molecules of a repeat (``keys.csv``) and their record."""
-    return _write(root, model_file(scheme, dataset, repeat, KEYS), keys, record)
+def write_keys(root: Path, scheme: str, dataset: str, repeat: int, keys: pd.DataFrame, record: dict, part: str = "") -> Path:
+    """Write the molecules of a repeat (``keys.csv``, in a part if given) and their record."""
+    return _write(root, model_file(scheme, dataset, repeat, part_name(part, KEYS)), keys, record)
 
 
-def write_model(root: Path, scheme: str, dataset: str, repeat: int, model: str, columns: pd.DataFrame, record: dict) -> Path:
-    """Write the outputs of one model for the molecules of a repeat, and their record."""
-    keys = root / model_file(scheme, dataset, repeat, KEYS)
+def write_model(
+    root: Path, scheme: str, dataset: str, repeat: int, model: str, columns: pd.DataFrame, record: dict, part: str = ""
+) -> Path:
+    """Write the outputs of one model for the molecules of a repeat (or of one of its parts), and their record."""
+    keys = root / model_file(scheme, dataset, repeat, part_name(part, KEYS))
     rows = json.loads(keys.with_suffix(".json").read_text())["rows"]
     if len(columns) != rows:
         raise PredictionError(f"{dataset} repeat {repeat}, {model}: {len(columns)} rows for {rows} rows of {keys.name}")
-    return _write(root, model_file(scheme, dataset, repeat, model), columns, record | {"keys_sha256": sha256_of(keys)})
+    return _write(root, model_file(scheme, dataset, repeat, part_name(part, model)), columns, record | {"keys_sha256": sha256_of(keys)})
 
 
 def read_manifest(root: Path, scheme: str = DEFAULT_SCHEME) -> pd.DataFrame:
@@ -132,21 +151,23 @@ def write_manifest(root: Path, scheme: str, entries: list[tuple[str, int, str]],
 
     A file is listed as its record on this machine says. For the entries in
     ``kept``, and for the ``keys`` of a repeat that are not on this machine,
-    the line of the present manifest is kept as it is.
+    the line of the present manifest is kept as it is. A model named with a
+    part (``validation/mve``) is listed after the ``keys`` of that part.
     """
     from .reports import write_if_changed
 
     present = {(row.dataset, int(row.repeat), row.model): row._asdict() for row in read_manifest(root, scheme).itertuples(index=False)}
     rows, listed = [], set()
     for dataset, repeat, model in entries:
-        for name in ([] if (dataset, repeat) in listed else [KEYS]) + [model]:
+        keys = part_name(part_of(model), KEYS)
+        for name in ([] if (dataset, repeat, keys) in listed else [keys]) + [model]:
             record = (root / model_file(scheme, dataset, repeat, name)).with_suffix(".json")
-            if (dataset, repeat, name) in kept or (name == KEYS and not record.exists()):
+            if (dataset, repeat, name) in kept or (name == keys and not record.exists()):
                 rows.append(present[dataset, repeat, name])
             else:
                 saved = json.loads(record.read_text())
                 rows.append({"dataset": dataset, "repeat": repeat, "model": name, "rows": saved["rows"], "sha256": saved["sha256"]})
-        listed.add((dataset, repeat))
+        listed.add((dataset, repeat, keys))
     manifest = pd.DataFrame(rows, columns=MANIFEST_COLUMNS)
     write_if_changed(root / manifest_path(scheme), _text(manifest))
     return manifest
@@ -166,12 +187,13 @@ def repeat_files(root: Path, scheme: str, dataset: str, repeat: int) -> list[Pat
     return [root / model_file(scheme, dataset, repeat, model) for model in chosen["model"]]
 
 
-def verified_files(root: Path, scheme: str, dataset: str, repeat: int) -> list[Path]:
-    """Return the files of a repeat in the order of the manifest, after comparing each with its checksum."""
+def verified_files(root: Path, scheme: str, dataset: str, repeat: int, part: str = "") -> list[Path]:
+    """Return the files of a repeat (of one of its parts) in the order of the manifest, after comparing each with its checksum."""
     manifest = read_manifest(root, scheme)
-    chosen = manifest[(manifest["dataset"] == dataset) & (manifest["repeat"] == repeat)]
+    chosen = manifest[(manifest["dataset"] == dataset) & (manifest["repeat"] == repeat) & (manifest["model"].map(part_of) == part)]
     if chosen.empty:
-        raise PredictionError(f"{scheme} {dataset} repeat {repeat}: no predictions in {manifest_path(scheme)}. {HOW_TO_GET}")
+        where = f"{scheme} {dataset} repeat {repeat}" + (f" ({part})" if part else "")
+        raise PredictionError(f"{where}: no predictions in {manifest_path(scheme)}. {HOW_TO_GET}")
     files = []
     for model, sha256 in zip(chosen["model"], chosen["sha256"]):
         path = root / model_file(scheme, dataset, repeat, model)
@@ -183,9 +205,9 @@ def verified_files(root: Path, scheme: str, dataset: str, repeat: int) -> list[P
     return files
 
 
-def load_predictions(root: Path, scheme: str, dataset: str, repeat: int) -> pd.DataFrame:
-    """Return the predictions of a repeat as one table: the keys, then the columns of every model."""
-    return pd.concat([pd.read_csv(path) for path in verified_files(root, scheme, dataset, repeat)], axis=1)
+def load_predictions(root: Path, scheme: str, dataset: str, repeat: int, part: str = "") -> pd.DataFrame:
+    """Return the predictions of a repeat (of one of its parts) as one table: the keys, then the columns of every model."""
+    return pd.concat([pd.read_csv(path) for path in verified_files(root, scheme, dataset, repeat, part)], axis=1)
 
 
 def migrate(root: Path, scheme: str = DEFAULT_SCHEME) -> int:

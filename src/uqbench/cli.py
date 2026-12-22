@@ -77,6 +77,12 @@ def main(argv: list[str] | None = None) -> None:
     predict.add_argument("--gpus", default="0", help="comma-separated GPU numbers (default: 0)")
     predict.add_argument("--per-gpu", type=int, default=1, help="repeats predicted at once on each GPU (default: 1)")
     predict.add_argument("--dry-run", action="store_true", help="list the repeats that would be predicted and stop")
+    predict.add_argument(
+        "--part",
+        choices=["validation", "discovery"],
+        default="",
+        help="predict other molecules instead: the validation molecules (to calibrate on them), or the discovery set of the dataset",
+    )
 
     metrics = commands.add_parser("metrics", help="calibrate and evaluate the uncertainties on the held-back molecules")
     metrics.add_argument("datasets", nargs="*", help="dataset names (default: all partitioned datasets)")
@@ -168,7 +174,7 @@ def main(argv: list[str] | None = None) -> None:
         from .predict import predict_all
 
         done = predict_all(
-            args.root, args.datasets, args.repeats, args.gpus.split(","), args.per_gpu, args.dry_run, args.scheme
+            args.root, args.datasets, args.repeats, args.gpus.split(","), args.per_gpu, args.dry_run, args.scheme, args.part
         )
         sys.exit(0 if done else 1)
     elif args.command == "metrics":

@@ -330,3 +330,71 @@ def test_manifests_keep_what_is_not_on_this_machine(root, monkeypatch, capsys):
     settings["methods"] = {"dropout": {"task": "regression", "options": {"dropout": 0.1}}}  # mve is retired
     (root / "config" / "training.yaml").write_text(yaml.safe_dump(settings))
     assert train.write_manifest(root).empty and predict.write_manifest(root).empty
+
+
+def test_the_validation_molecules_are_predicted_apart_from_the_held_back_ones(root, monkeypatch):
+    """The part ``validation`` has the molecules that selected the epoch; the held-back files are left as they are."""
+    import json
+
+    import numpy as np
+
+    from uqbench import predict, store, train
+
+    clean_all(root)
+    split_all(root)
+    settings = {"repeats": 1, "epochs": 3, "prediction": {"dropout_samples": 10}, "methods": {"mve": {"task": "regression-mve"}}}
+    (root / "config" / "training.yaml").write_text(yaml.safe_dump(settings))
+    train.write_fold(root, "example", 0)
+    (job,) = train.list_jobs(root)
+    (root / job.path).mkdir(parents=True)
+    (root / job.path / "job.json").write_text(json.dumps(train.job_plan(root, job) | {"model_sha256": "m"}))
+    fold = pd.read_csv(root / "runs" / "cluster" / "example" / "repeat_0" / "fold.csv")
+    validation = predict.prediction_frame(root, "example", 0, "cluster", part="validation")
+    assert set(validation["id"]) == set(fold.loc[fold["split"] == "val", "id"]) and len(validation) > 0
+    assert not set(validation["id"]) & set(predict.held_back_frame(root, "example", 0)["id"])
+    assert predict.prediction_frame(root, "example", 0, "cluster").equals(predict.held_back_frame(root, "example", 0))
+
+    def fake_models(root, jobs, frame, targets, dropout_samples):
+        for job in jobs:
+            yield job, {name: np.full((len(frame), len(targets)), 0.5) for name in predict.output_columns(job)}
+
+    monkeypatch.setattr(predict, "predict_models", fake_models)
+    predict.predict_fold(root, "example", 0)
+    held_back = root / store.model_file("cluster", "example", 0, "mve")
+    before = held_back.read_bytes()
+    assert predict.model_state(root, job, part="validation") == "pending" and predict.model_state(root, job) == "done"
+    predict.predict_fold(root, "example", 0, part="validation")
+    assert predict.model_state(root, job, part="validation") == "done"
+    assert held_back.read_bytes() == before
+    assert predict.write_manifest(root)["model"].tolist() == ["keys", "mve", "validation/keys", "validation/mve"]
+    default = store.load_predictions(root, "cluster", "example", 0)
+    part = store.load_predictions(root, "cluster", "example", 0, part="validation")
+    assert set(default["id"]) | set(part["id"]) == set(pd.read_csv(root / "data" / "processed" / "example.csv")["id"])
+    assert set(part["id"]) == set(validation["id"]) and set(part["subset"]) == set(validation["subset"])
+    # the same part again changes nothing and asks nothing
+    monkeypatch.setattr(predict, "predict_models", lambda *args: pytest.fail("the validation predictions exist"))
+    predict.predict_fold(root, "example", 0, part="validation")
+
+
+def test_the_discovery_molecules_of_a_dataset_are_those_of_the_dataset_it_names(root):
+    from uqbench import predict, train
+
+    extra = "SMILES,value\nCCCC,0.5\nCCCCC,0.7\n"
+    (root / "data" / "extra.csv").write_text(extra)
+    config = yaml.safe_load((root / "config" / "datasets.yaml").read_text())
+    config["sources"]["extra"] = {"path": "data/extra.csv", "sha256": sha256(extra)}
+    config["datasets"]["extra"] = {"source": "extra", "smiles": "SMILES", "targets": {"y": "value"}, "split": False}
+    config["datasets"]["example"]["discovery"] = "extra"
+    (root / "config" / "datasets.yaml").write_text(yaml.safe_dump(config))
+    clean_all(root)
+    split_all(root)
+    (root / "config" / "training.yaml").write_text(
+        yaml.safe_dump({"repeats": 1, "epochs": 3, "methods": {"mve": {"task": "regression-mve"}}, "prediction": {"dropout_samples": 10}})
+    )
+    train.write_fold(root, "example", 0)
+    assert predict.available_parts(root, "cluster", "example") == ["validation", "discovery"]
+    assert predict.available_parts(root, "cluster", "extra") == ["validation"]  # a dataset without the key has no discovery set
+    frame = predict.prediction_frame(root, "example", 0, "cluster", part="discovery")
+    assert dict(zip(frame["smiles"], frame["y"])) == {"CCCC": 0.5, "CCCCC": 0.7} and set(frame["subset"]) == {predict.DISCOVERY_SUBSET}
+    with pytest.raises(ValueError, match="no part"):
+        predict.prediction_frame(root, "extra", 0, "cluster", part="discovery")

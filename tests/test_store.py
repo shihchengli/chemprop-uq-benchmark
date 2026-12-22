@@ -167,3 +167,45 @@ def test_the_old_files_are_divided_where_the_manifest_is_already_the_new_one(tmp
     assert store.migrate(tmp_path, "cluster") == 1 and not old.exists()
     assert (tmp_path / store.manifest_path("cluster")).read_bytes() == manifest
     pd.testing.assert_frame_equal(store.load_predictions(tmp_path, "cluster", "example", 0), table)
+
+
+VALIDATION_KEYS = pd.DataFrame({"id": ["d", "e"], "subset": ["2", "2"], "target": ["y"] * 2, "y": ["0.5", "7"]})
+VALIDATION_MVE = pd.DataFrame({"mve_mean": ["0.5", "6"], "mve_var": ["1", "2"]})
+
+
+def with_validation(root):
+    """The repeat of :func:`filled`, and the predictions of another set of molecules in the part ``validation``."""
+    filled(root)
+    store.write_keys(root, "cluster", "example", 0, VALIDATION_KEYS, {"format": store.FORMAT}, part="validation")
+    store.write_model(root, "cluster", "example", 0, "mve", VALIDATION_MVE, {"model_sha256": "mve"}, part="validation")
+    store.write_manifest(root, "cluster", [("example", 0, "mve"), ("example", 0, "dropout"), ("example", 0, "validation/mve")])
+    return root
+
+
+def test_a_part_is_kept_in_its_own_folder_and_listed_under_its_own_names(tmp_path):
+    with_validation(tmp_path)
+    assert (tmp_path / "predictions" / "cluster" / "example" / "repeat_0" / "validation" / "mve.csv").exists()
+    manifest = pd.read_csv(tmp_path / store.manifest_path("cluster"), dtype={"model": str})
+    assert manifest["model"].tolist() == ["keys", "mve", "dropout", "validation/keys", "validation/mve"]
+    assert manifest["rows"].tolist() == [3, 3, 3, 2, 2]
+
+
+def test_the_predictions_of_a_part_are_read_apart_and_do_not_change_the_default_table(tmp_path):
+    with_validation(tmp_path)
+    default = store.load_predictions(tmp_path, "cluster", "example", 0)
+    assert list(default) == [*KEYS, *MVE, *DROPOUT] and len(default) == 3  # as before the part was added
+    part = store.load_predictions(tmp_path, "cluster", "example", 0, part="validation")
+    assert list(part) == [*VALIDATION_KEYS, *VALIDATION_MVE] and part["id"].tolist() == ["d", "e"]
+    assert store.manifest_folds(tmp_path, "cluster") == [("example", 0)]
+    assert store.listed(tmp_path, "cluster") >= {("example", 0, "mve"), ("example", 0, "validation/mve")}
+
+
+def test_a_part_without_files_in_the_manifest_is_an_error_and_an_altered_file_is_refused(tmp_path):
+    filled(tmp_path)
+    with pytest.raises(PredictionError, match="no predictions"):
+        store.load_predictions(tmp_path, "cluster", "example", 0, part="validation")
+    with_validation(tmp_path)
+    path = tmp_path / store.model_file("cluster", "example", 0, "validation/mve")
+    path.write_text(path.read_text().replace("0.5", "0.6"))
+    with pytest.raises(PredictionError, match="differs from the manifest"):
+        store.load_predictions(tmp_path, "cluster", "example", 0, part="validation")

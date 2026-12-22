@@ -346,3 +346,17 @@ def test_the_plan_of_a_scenario_model_records_the_checksum_of_its_data(scenario_
     plan = model_plan(scenario_root, job)
     assert plan["processed_sha256"] == scenario_sha256(scenario_root, "small_shift")
     assert plan["dataset"] == "small_shift" and plan["model_sha256"] == "abc"
+
+
+def test_the_validation_molecules_of_a_scenario_are_those_of_its_fold_file_with_subset_two(scenario_root):
+    from uqbench.predict import held_back_frame, prediction_frame
+
+    path = write_fold(scenario_root, "small_shift", 0, "controlled")
+    fold = pd.read_csv(path)
+    frame = prediction_frame(scenario_root, "small_shift", 0, "controlled", part="validation")
+    assert set(frame["id"]) == set(fold.loc[fold["split"] == "val", "id"]) and len(frame) > 0
+    assert set(frame["subset"]) == {2}
+    assert not set(frame["id"]) & set(held_back_frame(scenario_root, "small_shift", 0, "controlled")["id"])
+    # the label of a validation molecule is the one the model was validated with
+    labels = fold.set_index("id")["h298"]
+    assert frame["h298"].tolist() == labels.loc[frame["id"]].tolist()

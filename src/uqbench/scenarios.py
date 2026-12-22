@@ -35,7 +35,7 @@ SCHEME = "controlled"
 SCENARIOS_CONFIG = Path("config") / "scenarios.yaml"
 # Columns of the held-back molecules that the analysis groups by; they are written next to the predictions.
 GROUP_COLUMNS = ("y_clean", "in_domain", "heavy_atoms", "has_nitrogen", "high_noise")
-CALIBRATION, TEST = 0, 1  # the ``subset`` of a held-back molecule in the predictions
+CALIBRATION, TEST, VALIDATION = 0, 1, 2  # the ``subset`` of a molecule in the predictions (a validation molecule is in the part ``validation``)
 
 
 def assign_roles(frame: pd.DataFrame, spec: dict) -> pd.Series:
@@ -188,6 +188,18 @@ def held_back_table(table: pd.DataFrame, spec: dict) -> pd.DataFrame:
         test = held["subset"] == TEST
         held.loc[test, spec["target"]] = held.loc[test, "y_clean"]
     return held
+
+
+def validation_table(table: pd.DataFrame) -> pd.DataFrame:
+    """Return the validation molecules, with ``subset`` 2 and the label they were validated with (the training label)."""
+    validation = table[table["role"] == "val"].reset_index(drop=True)
+    validation.insert(2, "subset", VALIDATION)
+    return validation
+
+
+def validation_frame(root: Path, name: str) -> pd.DataFrame:
+    """Return the validation molecules of a scenario, with ``subset`` and the group columns."""
+    return validation_table(scenario_data(root, name)[0])
 
 
 def load_scenarios(root: Path) -> dict:

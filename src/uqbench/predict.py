@@ -48,6 +48,7 @@ of the prediction files are recorded in
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import queue
@@ -64,8 +65,9 @@ from .config import load_config
 from .download import sha256_of
 from .scenarios import GROUP_COLUMNS, SCHEME as CONTROLLED, scenario_sha256, scenario_spec
 from .scenarios import held_back_frame as scenario_held_back
+from .scenarios import validation_frame as scenario_validation
 from .split import DEFAULT_SCHEME, splits_dir
-from .store import FORMAT, manifest_path, model_file, repeat_dir
+from .store import FORMAT, manifest_path, model_file, part_name, repeat_dir
 from .train import MODEL_FILE, ONE_THREAD, Job, fold_dir, job_state, list_jobs, load_training
 
 
@@ -91,6 +93,49 @@ def held_back_frame(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT
     return frame
 
 
+VALIDATION, DISCOVERY = "validation", "discovery"
+DISCOVERY_SUBSET = -1  # the ``subset`` of a discovery molecule, which no partition has
+
+
+def available_parts(root: Path, scheme: str, dataset: str) -> list[str]:
+    """Return the parts of the predictions a dataset can have besides the held-back molecules."""
+    if scheme != CONTROLLED and "discovery" in load_config(root)["datasets"][dataset]:
+        return [VALIDATION, DISCOVERY]
+    return [VALIDATION]
+
+
+def prediction_frame(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME, part: str = "") -> pd.DataFrame:
+    """Return the cleaned rows of the molecules a part of the predictions is made for, with their ``subset``.
+
+    The default part is the held-back molecules (:func:`held_back_frame`).
+    ``validation`` has the molecules that selected the epoch of the models of
+    the repeat, with the subset they are in (2 in a scenario), so that they can
+    calibrate the models while every held-back molecule is used for testing.
+    ``discovery`` has the molecules of the dataset named by ``discovery`` in
+    the configuration, which are in no partition (subset -1).
+    """
+    if not part:
+        return held_back_frame(root, dataset, repeat, scheme)
+    if part not in (VALIDATION, DISCOVERY) or part not in available_parts(root, scheme, dataset):
+        raise ValueError(f"{dataset} has no part '{part}' of predictions")
+    if part == DISCOVERY:
+        frame = pd.read_csv(verify_processed(root, load_config(root)["datasets"][dataset]["discovery"]))
+        frame.insert(1, "subset", DISCOVERY_SUBSET)
+        return frame
+    fold = pd.read_csv(root / fold_dir(scheme, dataset, repeat) / "fold.csv", usecols=["id", "split"])
+    validation = set(fold.loc[fold["split"] == "val", "id"])
+    if scheme == CONTROLLED:
+        frame = scenario_validation(root, dataset)
+    else:
+        frame = pd.read_csv(verify_processed(root, dataset))
+        subsets = pd.read_csv(root / splits_dir(scheme) / f"{dataset}.csv").set_index("id")["subset"]
+        frame = frame[frame["id"].isin(validation)].reset_index(drop=True)
+        frame.insert(1, "subset", frame["id"].map(subsets).astype(int))
+    if set(frame["id"]) != validation:
+        raise RuntimeError(f"{dataset}: the validation molecules are not those the models were trained with")
+    return frame
+
+
 def output_columns(job: Job) -> list[str]:
     """Return the names of the columns that hold the outputs of a model."""
     if job.task == "regression-quantile":
@@ -104,8 +149,12 @@ def output_columns(job: Job) -> list[str]:
     return [job.model]
 
 
-def model_plan(root: Path, job: Job) -> dict:
-    """Return what defines the predictions of a trained model: the model, the molecules and the settings."""
+def model_plan(root: Path, job: Job, part: str = "") -> dict:
+    """Return what defines the predictions of a trained model: the model, the molecules and the settings.
+
+    For a part other than the default, the molecules are identified by a
+    checksum of their ids and subsets instead of by the held-back list.
+    """
     directory = root / fold_dir(job.scheme, job.dataset, job.repeat)
     plan = {
         "dataset": job.dataset,
@@ -118,12 +167,19 @@ def model_plan(root: Path, job: Job) -> dict:
         else sha256_of(root / "data" / "processed" / f"{job.dataset}.csv"),
         "model_sha256": json.loads((root / job.path / "job.json").read_text())["model_sha256"],
     }
+    if part:
+        frame = prediction_frame(root, job.dataset, job.repeat, job.scheme, part)
+        text = "".join(f"{identifier},{subset}\n" for identifier, subset in zip(frame["id"], frame["subset"]))
+        plan = {key: value for key, value in plan.items() if key != "held_back_sha256"}
+        plan |= {"part": part, "molecules_sha256": hashlib.sha256(text.encode()).hexdigest()}
+        if part == DISCOVERY:
+            plan["discovery_sha256"] = sha256_of(root / "data" / "processed" / f"{load_config(root)['datasets'][job.dataset]['discovery']}.csv")
     if job.model == "dropout":
         plan["dropout_samples"] = load_training(root)["prediction"]["dropout_samples"]
     return plan
 
 
-def model_state(root: Path, job: Job, listed: set | None = None) -> str:
+def model_state(root: Path, job: Job, listed: set | None = None, part: str = "") -> str:
     """Return ``untrained``, ``pending``, ``elsewhere``, ``done`` or ``conflict``.
 
     ``untrained``: no prediction file, and no finished model that matches the
@@ -133,14 +189,16 @@ def model_state(root: Path, job: Job, listed: set | None = None) -> str:
     ``done``: the prediction file is there, unaltered, and belongs to the
     present model (or the model is not here to compare with). ``conflict``:
     the prediction file is altered or was made with another model, other
-    molecules or other settings; it is never replaced.
+    molecules or other settings; it is never replaced. For a ``part`` of the
+    predictions, the same for the files of that part.
     """
     fold = root / fold_dir(job.scheme, job.dataset, job.repeat) / "fold.csv"
     trained = fold.exists() and job_state(root, job) == "done"
-    output = root / model_file(job.scheme, job.dataset, job.repeat, job.model)
+    name = part_name(part, job.model)
+    output = root / model_file(job.scheme, job.dataset, job.repeat, name)
     record = output.with_suffix(".json")
     if not (output.exists() or record.exists()):
-        if (job.dataset, job.repeat, job.model) in (store.listed(root, job.scheme) if listed is None else listed):
+        if (job.dataset, job.repeat, name) in (store.listed(root, job.scheme) if listed is None else listed):
             return "elsewhere"
         return "pending" if trained else "untrained"
     if not (output.exists() and record.exists()):
@@ -148,20 +206,20 @@ def model_state(root: Path, job: Job, listed: set | None = None) -> str:
     saved = json.loads(record.read_text())
     if saved.get("sha256") != sha256_of(output):
         return "conflict"
-    if trained and any(saved.get(key) != value for key, value in model_plan(root, job).items()):
+    if trained and any(saved.get(key) != value for key, value in model_plan(root, job, part).items()):
         return "conflict"
     return "done"
 
 
-def fold_states(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> dict[str, str]:
-    """Return the state of every model of a repeat (see :func:`model_state`)."""
+def fold_states(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME, part: str = "") -> dict[str, str]:
+    """Return the state of every model of a repeat, for a part of its predictions (see :func:`model_state`)."""
     listed = store.listed(root, scheme)
-    return {job.model: model_state(root, job, listed) for job in list_jobs(root, [dataset], [repeat], scheme)}
+    return {job.model: model_state(root, job, listed, part) for job in list_jobs(root, [dataset], [repeat], scheme)}
 
 
-def fold_state(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> str:
+def fold_state(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME, part: str = "") -> str:
     """Return the state of a repeat: the first of ``conflict``, ``pending``, ``untrained`` and ``elsewhere`` that any model has, else ``done``."""
-    states = set(fold_states(root, dataset, repeat, scheme).values())
+    states = set(fold_states(root, dataset, repeat, scheme, part).values())
     return next((state for state in ("conflict", "pending", "untrained", "elsewhere") if state in states), "done")
 
 
@@ -188,9 +246,9 @@ def predict_models(root: Path, jobs: list[Job], frame: pd.DataFrame, targets: li
     trainer = pl.Trainer(logger=False, enable_progress_bar=False, accelerator="gpu", devices=1)
     loaders: dict[tuple, object] = {}
 
-    def loader_for(descriptors: list[str]):
-        """Build the data as ``chemprop predict`` does, once per set of extra input columns."""
-        key = tuple(descriptors)
+    def loader_for(descriptors: list[str], featurizers: list[str]):
+        """Build the data as ``chemprop predict`` does, once per set of extra input columns and featurizers."""
+        key = (tuple(descriptors), tuple(featurizers))
         if key not in loaders:
             datapoints = build_data_from_files(
                 molecules,
@@ -207,7 +265,7 @@ def predict_models(root: Path, jobs: list[Job], frame: pd.DataFrame, targets: li
                 p_bond_feats=None,
                 p_atom_descs=None,
                 descriptor_cols=descriptors or None,
-                molecule_featurizers=None,
+                molecule_featurizers=featurizers or None,
                 keep_h=False,
                 add_h=False,
                 ignore_stereo=False,
@@ -230,7 +288,8 @@ def predict_models(root: Path, jobs: list[Job], frame: pd.DataFrame, targets: li
             if load_output_columns(path) != targets:
                 raise RuntimeError(f"{job.name}: the model was trained on other targets than {targets}")
             model = load_model(path, multicomponent=False)
-            loader = check_featurizer_matches_model(loader_for(record["descriptors"]), model)
+            featurizers = str(record["options"].get("molecule-featurizers", "")).split()  # given to the model when it was trained
+            loader = check_featurizer_matches_model(loader_for(record["descriptors"], featurizers), model)
             names = output_columns(job)
             if job.model == "dropout":
                 torch.manual_seed(job.seed)
@@ -268,19 +327,21 @@ def keys_table(frame: pd.DataFrame, targets: list[str], extra: tuple[str, ...] =
     return pd.concat(parts, ignore_index=True)
 
 
-def predict_fold(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME) -> Path:
-    """Predict the held-back molecules of one repeat with its models that have no predictions yet."""
+def predict_fold(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SCHEME, part: str = "") -> Path:
+    """Predict the held-back molecules of one repeat (or the molecules of a part) with its models that have no predictions yet."""
     import numpy as np
 
     directory = root / repeat_dir(scheme, dataset, repeat)
-    pending = [job for job in list_jobs(root, [dataset], [repeat], scheme) if model_state(root, job) == "pending"]
+    pending = [job for job in list_jobs(root, [dataset], [repeat], scheme) if model_state(root, job, part=part) == "pending"]
     if not pending:
         return directory
     targets = [scenario_spec(root, dataset)["target"]] if scheme == CONTROLLED else list(load_config(root)["datasets"][dataset]["targets"])
-    frame = held_back_frame(root, dataset, repeat, scheme)
-    plans = {job.model: model_plan(root, job) for job in pending}
-    common = {key: plans[pending[0].model][key] for key in ("dataset", "repeat", "format", "held_back_sha256", "processed_sha256")}
-    store.write_keys(root, scheme, dataset, repeat, keys_table(frame, targets, GROUP_COLUMNS if scheme == CONTROLLED else ()), common)
+    frame = prediction_frame(root, dataset, repeat, scheme, part)
+    plans = {job.model: model_plan(root, job, part) for job in pending}
+    first = plans[pending[0].model]
+    common = {key: value for key, value in first.items() if key not in ("model", "model_sha256", "dropout_samples")}
+    keys = keys_table(frame, targets, GROUP_COLUMNS if scheme == CONTROLLED else ())
+    store.write_keys(root, scheme, dataset, repeat, keys, common, part)
 
     from importlib.metadata import PackageNotFoundError, version
 
@@ -303,7 +364,7 @@ def predict_fold(root: Path, dataset: str, repeat: int, scheme: str = DEFAULT_SC
             {name: [f"{value:.{digits}g}" for value in values.T.reshape(-1)] for name, values in outputs.items()}
         )
         versions = {"chemprop": installed("chemprop"), "torch": installed("torch")}
-        store.write_model(root, scheme, dataset, repeat, job.model, columns, plans[job.model] | versions)
+        store.write_model(root, scheme, dataset, repeat, job.model, columns, plans[job.model] | versions, part)
     return directory
 
 
@@ -318,13 +379,17 @@ def write_manifest(root: Path, scheme: str = DEFAULT_SCHEME) -> pd.DataFrame:
     """
     present = store.listed(root, scheme)
     entries, kept = [], set()
-    for job in list_jobs(root, scheme=scheme):
-        entry = (job.dataset, job.repeat, job.model)
-        if model_state(root, job, present) == "done":
-            entries.append(entry)
-        elif entry in present:
-            entries.append(entry)
-            kept.add(entry)
+    jobs = list_jobs(root, scheme=scheme)
+    for part in ("", VALIDATION, DISCOVERY):  # the held-back molecules first, then each part, as in the store
+        for job in jobs:
+            if part and part not in available_parts(root, scheme, job.dataset):
+                continue
+            entry = (job.dataset, job.repeat, part_name(part, job.model))
+            if model_state(root, job, present, part) == "done":
+                entries.append(entry)
+            elif entry in present:
+                entries.append(entry)
+                kept.add(entry)
     return store.write_manifest(root, scheme, entries, kept)
 
 
@@ -336,10 +401,17 @@ def predict_all(
     per_gpu: int = 1,
     dry_run: bool = False,
     scheme: str = DEFAULT_SCHEME,
+    part: str = "",
 ) -> bool:
-    """Predict every trained model of a scheme that has no predictions. Return whether all models are done."""
+    """Predict every trained model of a scheme that has no predictions. Return whether all models are done.
+
+    With a ``part`` (``validation`` or ``discovery``), the predictions of those molecules instead of the held-back ones,
+    for the datasets that have that part.
+    """
     folds = sorted({(job.dataset, job.repeat) for job in list_jobs(root, datasets, repeats, scheme)})
-    states = {fold: fold_states(root, *fold, scheme) for fold in folds}
+    if part:
+        folds = [fold for fold in folds if part in available_parts(root, scheme, fold[0])]
+    states = {fold: fold_states(root, *fold, scheme, part) for fold in folds}
     names = ("done", "pending", "untrained", "conflict", "elsewhere")
     count = {name: sum(state == name for models in states.values() for state in models.values()) for name in names}
     pending = [fold for fold in folds if "pending" in states[fold].values()]
@@ -359,7 +431,7 @@ def predict_all(
     for (dataset, repeat), models in states.items():
         for model, state in models.items():
             if state == "conflict":
-                print(f"  {model_file(scheme, dataset, repeat, model)}")
+                print(f"  {model_file(scheme, dataset, repeat, part_name(part, model))}")
     complete = not (count["untrained"] or count["conflict"])
     if dry_run:
         for dataset, repeat in pending:
@@ -381,12 +453,12 @@ def predict_all(
                 return
             log = root / repeat_dir(scheme, dataset, repeat) / "predict.log"
             log.parent.mkdir(parents=True, exist_ok=True)
-            command = [sys.executable, "-m", "uqbench.predict", str(root), dataset, str(repeat), scheme]
+            command = [sys.executable, "-m", "uqbench.predict", str(root), dataset, str(repeat), scheme, part]
             with open(log, "a") as stream:
                 status = subprocess.run(
                     command, stdout=stream, stderr=subprocess.STDOUT, env=os.environ | {"CUDA_VISIBLE_DEVICES": gpu} | ONE_THREAD
                 ).returncode
-            ok = status == 0 and "pending" not in fold_states(root, dataset, repeat, scheme).values()
+            ok = status == 0 and "pending" not in fold_states(root, dataset, repeat, scheme, part).values()
             with lock:
                 print(f"{dataset} repeat {repeat}: {'done' if ok else 'FAILED'} (GPU {gpu})", flush=True)
                 if not ok:
@@ -406,4 +478,4 @@ def predict_all(
 
 
 if __name__ == "__main__":
-    predict_fold(Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), *sys.argv[4:5])
+    predict_fold(Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), *sys.argv[4:6])
