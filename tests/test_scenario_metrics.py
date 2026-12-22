@@ -106,7 +106,15 @@ def test_molecules_without_a_standard_deviation_are_counted_and_left_out_of_the_
     table = predictions()
     table.loc[table.index[N // 2], "mve_var"] = np.inf
     row = pick(rows(table), method="mve", calibration="raw", grouping="all")
-    assert row["n_unusable_sigma"] == 1 and math.isfinite(row["mean_sigma"])
+    assert row["n_unusable_sigma"] == 1 and row["n_infinite_sigma"] == 1 and math.isfinite(row["mean_sigma"])
+
+
+def test_an_interval_of_no_width_is_unusable_but_not_infinite():
+    table = predictions()
+    column = [name for name in table if name.startswith("quantile_") and name.endswith("_upper")][0]
+    table.loc[table.index[N // 2], column] = table.loc[table.index[N // 2], column.replace("_upper", "_lower")]  # the interval collapses
+    row = pick(rows(table), method="quantile", calibration="raw", grouping="all")
+    assert row["n_unusable_sigma"] == 1 and row["n_infinite_sigma"] == 0
 
 
 def test_h298_bins_are_given_by_the_clean_value():

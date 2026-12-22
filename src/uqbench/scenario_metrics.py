@@ -9,10 +9,12 @@ calibration molecules give (``conformal``; for the MVE model this is CMVE, for
 the quantile model CQR). The table has one row per scenario, method,
 calibration and group of test molecules:
 
-``n``, ``n_calibration``, ``n_unusable_sigma``
-    The test molecules of the group, the calibration molecules, and the test
+``n``, ``n_calibration``, ``n_unusable_sigma``, ``n_infinite_sigma``
+    The test molecules of the group, the calibration molecules, the test
     molecules without a finite positive standard deviation (left out of the
-    standard deviations, kept in the errors and the coverage).
+    standard deviations, kept in the errors and the coverage), and those among
+    them whose standard deviation is infinite (the evidential variance when
+    alpha is 1), as opposed to zero, negative or undefined.
 ``mae``, ``rmse``
     Of the point prediction against the label of the test molecules.
 ``mean_sigma``, ``rms_sigma``
@@ -125,6 +127,7 @@ def group_rows(table: pd.DataFrame, sigma_alpha: float) -> list[dict]:
                     "n": int(rows_of.sum()),
                     "n_calibration": int(calibration.sum()),
                     "n_unusable_sigma": int((~usable[rows_of]).sum()),
+                    "n_infinite_sigma": int(np.isposinf(sigma[rows_of]).sum()),
                     "mae": float(np.abs(error).mean()),
                     "rmse": float(np.sqrt((error**2).mean())),
                     "mean_sigma": float(kept.mean()) if len(kept) else math.nan,

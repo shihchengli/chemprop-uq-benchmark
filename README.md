@@ -483,9 +483,10 @@ uv run uqbench scenario-tables path/to/main.tex --write   # update the file
 with the larger and with the smaller noise of a scenario, the mean standard deviation that each method predicts (two
 decimals), in the sequence of the manuscript: Ensemble, Dropout, Evidential, MVE, QR, CMVE, CQR. Only the tabular
 environment is written again, not the caption or anything else. A table whose scenario has no predictions yet is left as
-it is. A raw method with molecules that have no finite standard deviation (the evidential variance is infinite when its
-parameter alpha is 1) has an unbounded mean and is written as infinity; for a conformalized method such molecules (an
-interval that shrank to nothing) are left out of the mean, and reported.
+it is. A raw method with molecules whose standard deviation is infinite (the evidential variance is infinite when its
+parameter alpha is 1) has an unbounded mean and is written as infinity; molecules whose standard deviation is zero,
+negative or undefined (an interval that shrank to nothing or crossed), and all such molecules of a conformalized
+method, are left out of the mean, and reported.
 
 ## Dataset table of the manuscript
 

@@ -18,8 +18,8 @@ def measures(scenarios=("noise20_nitrogen", "noise20_half")):
     for scenario in scenarios:
         for place, (method, calibration) in enumerate(METHODS):
             for group, sigma in (("True", 10.0 * place + 1.0), ("False", 10.0 * place + 0.5)):
-                rows.append({"scenario": scenario, "method": method, "calibration": calibration, "grouping": "noise", "group": group, "n": 10, "n_unusable_sigma": 0, "mean_sigma": sigma})
-            rows.append({"scenario": scenario, "method": method, "calibration": calibration, "grouping": "nitrogen", "group": "True", "n": 10, "n_unusable_sigma": 0, "mean_sigma": -1.0})  # not the grouping of these tables
+                rows.append({"scenario": scenario, "method": method, "calibration": calibration, "grouping": "noise", "group": group, "n": 10, "n_unusable_sigma": 0, "n_infinite_sigma": 0, "mean_sigma": sigma})
+            rows.append({"scenario": scenario, "method": method, "calibration": calibration, "grouping": "nitrogen", "group": "True", "n": 10, "n_unusable_sigma": 0, "n_infinite_sigma": 0, "mean_sigma": -1.0})  # not the grouping of these tables
     return pd.DataFrame(rows)
 
 
@@ -142,11 +142,12 @@ def test_a_raw_method_with_molecules_without_a_finite_standard_deviation_has_an_
     """The evidential variance is infinite for some molecules, so the mean is not a number; a conformalized interval that collapsed is left out of the mean instead."""
     table = measures()
     mark = (table["scenario"] == "noise20_nitrogen") & (table["group"] == "True") & (table["grouping"] == "noise")
-    table.loc[mark & (table["method"] == "evidential") & (table["calibration"] == "raw"), "n_unusable_sigma"] = 5
-    table.loc[mark & (table["method"] == "quantile") & (table["calibration"] == "conformal"), "n_unusable_sigma"] = 2
+    table.loc[mark & (table["method"] == "evidential") & (table["calibration"] == "raw"), ["n_unusable_sigma", "n_infinite_sigma"]] = 5
+    table.loc[mark & (table["method"] == "quantile") & (table["calibration"] == "conformal"), ["n_unusable_sigma", "n_infinite_sigma"]] = 2
+    table.loc[mark & (table["method"] == "quantile") & (table["calibration"] == "raw"), "n_unusable_sigma"] = 1  # an interval of no width: not infinite
     values = noise_values(table, "noise20_nitrogen")["True"]
     names = [name for name, _, _ in scenario_tables.COLUMNS]
     assert values[names.index("Evidential")] == r"$\infty$"
-    assert all(re.fullmatch(r"-?\d+\.\d\d", value) for name, value in zip(names, values) if name != "Evidential")  # CQR keeps its mean
+    assert all(re.fullmatch(r"-?\d+\.\d\d", value) for name, value in zip(names, values) if name != "Evidential")  # CQR and QR keep their means
     _, notes = update_noise_tables(manuscript(), table)
     assert any("Evidential" in note and "unbounded" in note for note in notes) and any("CQR" in note and "left out" in note for note in notes)

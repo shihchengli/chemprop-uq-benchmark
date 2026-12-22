@@ -49,16 +49,17 @@ def noise_cells(measures: pd.DataFrame, scenario: str) -> dict[str, list[pd.Seri
 def noise_values(measures: pd.DataFrame, scenario: str) -> dict[str, list[str]]:
     """Return, for each group, the mean predicted standard deviation of each column, with two decimals.
 
-    A raw method with test molecules that have no finite positive standard deviation (the evidential variance is
-    infinite when its parameter alpha is 1) has an unbounded mean, which is written as infinity. For a conformalized
-    method such molecules (an interval that shrank to nothing) are left out of the mean instead.
+    A raw method with test molecules whose standard deviation is infinite (the evidential variance is infinite when its
+    parameter alpha is 1) has an unbounded mean, which is written as infinity. Molecules whose standard deviation is
+    zero, negative or undefined (an interval that shrank to nothing or crossed) are left out of the mean instead, like
+    all molecules without a usable standard deviation of a conformalized method.
     """
     return {group: [unbounded(row) if unbounded(row) else f"{row['mean_sigma']:.2f}" for row in rows] for group, rows in noise_cells(measures, scenario).items()}
 
 
 def unbounded(row: pd.Series) -> str:
-    """Return the infinity symbol for a raw method whose standard deviation is not finite for some molecules, else an empty string."""
-    return r"$\infty$" if row["calibration"] == "raw" and row["n_unusable_sigma"] else ""
+    """Return the infinity symbol for a raw method whose standard deviation is infinite for some molecules, else an empty string."""
+    return r"$\infty$" if row["calibration"] == "raw" and row["n_infinite_sigma"] else ""
 
 
 def tabular(values: dict[str, list[str]], rows: tuple[tuple[str, str], ...]) -> str:
