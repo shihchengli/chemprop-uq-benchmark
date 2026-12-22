@@ -517,13 +517,25 @@ original study, the dropout, ensemble, mean-variance and evidential models are
 drawn without calibration. The definitions are at the top of
 [`src/uqbench/figures.py`](src/uqbench/figures.py).
 
-Not drawn here: the figures of the noise experiments (`noise_ga`,
-`noise_qm9_avg`, `error_curve`) are drawn from the controlled experiments (see
-below), and those of the antibiotic screening (`stokes`, `stokes_dist`), whose
-models and predictions exist but whose analysis code is not written yet. Not
-drawn, because the benchmark does not have their models: the comparison of mean
-and median quantile models (`CQR_average_median_*`, `CQR_error_dist*`,
-`CQR_avg_minus_median_diff*`, `distribution_agnostic_calibration_*`).
+The antibiotic screening figure (`stokes`, Figure 9 of the manuscript) is drawn by
+`uqbench --scheme random screening-figures`, from the predictions of the Stokes models for
+the 162 Broad molecules, with the definitions of the notebook of the original study
+([`src/uqbench/screening.py`](src/uqbench/screening.py)): (a) the RMSE as the least
+confident molecules are left out, (b) the calibration curves, (c) the hit rate (OD600 below
+0.2) of the 50 lowest predictions as the least confident are left out, with the hit rate
+without filtering as a dotted line (the mean of the methods, which differ little). It is
+drawn in the style of the other figures of the main text, in one row. Each curve is the mean
+over the 5 repeats with its 95% confidence interval. CMVE and CQR are calibrated in each
+repeat on its first held-back subset (`stokes`) or on its validation molecules
+(`stokes-validation`), which gives two versions to compare. Conformalizing does not change
+the ranking of the molecules, so MVE and CMVE, and QR and CQR, overlap in (a) and (c).
+
+The figures of the noise experiments (`noise_ga`, `noise_qm9_avg`, `error_curve`) are
+drawn from the controlled experiments (see below). Not drawn: the distribution of the
+antibiotic data (`stokes_dist`), whose code is not written yet, and, because the
+benchmark does not have their models, the comparison of mean and median quantile models
+(`CQR_average_median_*`, `CQR_error_dist*`, `CQR_avg_minus_median_diff*`,
+`distribution_agnostic_calibration_*`).
 
 ## Controlled experiments
 

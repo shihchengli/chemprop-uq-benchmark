@@ -95,6 +95,8 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("metrics-tables", help="assemble the metric tables and summaries from the files of the repeats")
     scenario_figures = commands.add_parser("scenario-figures", help="draw the figures of the controlled experiments")
     scenario_figures.add_argument("names", nargs="*", help="figure names (default: all)")
+    screening = commands.add_parser("screening-figures", help="draw the antibiotic screening figure (Figure 9), calibrated on the held-out set or the validation set")
+    screening.add_argument("names", nargs="*", help="figure names: stokes, stokes-validation (default: both)")
     commands.add_parser("scenario-metrics", help="measures of the controlled experiments by group of molecules (scheme `controlled`)")
 
     figures = commands.add_parser("figures", help="draw the figures of the manuscript from the prediction files")
@@ -196,6 +198,10 @@ def main(argv: list[str] | None = None) -> None:
         from .controlled_figures import controlled_figures_all
 
         sys.exit(0 if controlled_figures_all(args.root, args.names) else 1)
+    elif args.command == "screening-figures":
+        from .screening import screening_figures_all
+
+        sys.exit(0 if screening_figures_all(args.root, args.names, args.scheme) else 1)
     elif args.command == "scenario-metrics":
         from .scenario_metrics import scenario_metrics
 
