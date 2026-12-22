@@ -170,8 +170,15 @@ Drug Repurposing Hub with measured OD600 that form its discovery set
 (`stokes_discovery`, not partitioned). Only 120 of the Stokes molecules have an
 OD600 of 0.2 or less, so, as in the study, a tenth of those above 0.2 is kept
 (`downsample` in `config/datasets.yaml`, drawn with a seed from the set of
-molecules; a molecule that RDKit cannot read is dropped): 341 molecules. None of
-the discovery molecules is in the training set.
+molecules; a molecule that RDKit cannot read is dropped): 341 molecules, shared
+by every repeat. No discovery molecule is a training molecule by the identifier
+of the benchmark (the canonical SMILES; the prediction stage refuses a discovery
+set that shares one). But 16 of the 162 discovery molecules, 10 of their 53 hits
+(OD600 below 0.2), have the same parent compound as one of the 341 training
+molecules (the same connectivity of the largest fragment), written as a salt or
+as another stereoisomer, and often with a similar OD600; with all 2,335 Stokes
+molecules, 20 and the same 10 hits. An analysis of the discovery molecules may
+want to report with and without them.
 
 Three datasets differ from the files commonly redistributed:
 
@@ -229,7 +236,10 @@ uv run uqbench --scheme random split     # write data/splits/random/<dataset>.cs
 
 Each cleaned dataset is partitioned into 10 subsets by each of two schemes,
 listed in [`config/splits.yaml`](config/splits.yaml): `cluster` (the main one,
-described below) and `random`. Everything after this stage (folds, models,
+described below) and `random`. A dataset with `schemes: [random]` in
+[`config/datasets.yaml`](config/datasets.yaml), the antibiotic dataset Stokes
+(the study partitioned it at random only), exists in that scheme only: the
+other scheme neither partitions nor trains it. Everything after this stage (folds, models,
 predictions, metrics, figures) is done once per scheme, in directories named
 after it: `data/splits/<scheme>`, `runs/<scheme>`, `predictions/<scheme>`,
 `results/<scheme>`, `figures/<scheme>` and `data/reports/<scheme>`. The
@@ -339,7 +349,8 @@ training stage names both explicitly and, after each training, checks in
 Chemprop's log the values the loss really had and the number of targets.
 
 [`data/reports/cluster/training_manifest.csv`](data/reports/cluster/training_manifest.csv) lists
-every model with its task, alpha, extra input columns and checksum. Training on
+every model with its task, alpha, extra input columns (the species columns; the molecule
+featurizers of a dataset are in the `options` of each model's `job.json`) and checksum. Training on
 a GPU is not reproducible bit for bit, so these files, and not a rerun, are the
 reference for the later stages.
 
@@ -483,15 +494,17 @@ original study, the dropout, ensemble, mean-variance and evidential models are
 drawn without calibration. The definitions are at the top of
 [`src/uqbench/figures.py`](src/uqbench/figures.py).
 
-Not drawn, because the benchmark does not have their models: the figures of
-the noise experiments (`noise_ga`, `noise_qm9_avg`, `error_curve`), of the
-antibiotic screening (`stokes`, `stokes_dist`) and of the comparison of mean
+Not drawn here: the figures of the noise experiments (`noise_ga`,
+`noise_qm9_avg`, `error_curve`) are drawn from the controlled experiments (see
+below), and those of the antibiotic screening (`stokes`, `stokes_dist`), whose
+models and predictions exist but whose analysis code is not written yet. Not
+drawn, because the benchmark does not have their models: the comparison of mean
 and median quantile models (`CQR_average_median_*`, `CQR_error_dist*`,
 `CQR_avg_minus_median_diff*`, `distribution_agnostic_calibration_*`).
 
 ## Controlled experiments
 
-Three experiments of the manuscript change the data on purpose: noise added to the labels of some molecules (systematic noise on the group-additivity pool, and on QM9), training on a part of the molecules (domain shift: 7 to 9 heavy atoms, H298 below -350, no nitrogen), and noise on all molecules. They are run once per scenario (`config/scenarios.yaml`, `src/uqbench/scenarios.py`), as the scheme `controlled`, with the same stages and the same checks as the benchmark and a calibration set that is disjoint from the training and validation molecules (an eighth of their number).
+Three experiments of the manuscript change the data on purpose: noise added to the labels of some molecules (systematic noise on the group-additivity pool, and on QM9), training on a part of the molecules (domain shift: 7 to 9 heavy atoms, H298 below -350, no nitrogen), and noise on all molecules. They are run once per scenario (`config/scenarios.yaml`, `src/uqbench/scenarios.py`), as the scheme `controlled`, with the same stages and the same checks as the benchmark and a calibration set that is disjoint from the training and validation molecules (an eighth of their number; in the two group-additivity noise scenarios, as many molecules as the validation set has, 142,323, and a test set of the same size).
 
 ```
 uqbench --scheme controlled train --gpus 0,1,2,3,4,5,6 --per-gpu 2   # 28 models; the folds are written first
