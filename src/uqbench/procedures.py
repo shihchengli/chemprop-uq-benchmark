@@ -6,7 +6,8 @@
 ``shift``
     One held-back subset calibrates and the other tests, and then the reverse.
 ``validation``
-    The molecules that selected the epoch of the models calibrate, and all the held-back molecules test.
+    The molecules that selected the epoch of the models calibrate, and each held-back subset tests in turn (two draws,
+    as many as ``shift`` has).
     The models have been selected on the calibration molecules, which no guarantee of conformal prediction allows for.
 
 Everything is evaluated with the functions of :mod:`uqbench.metrics`, so the first two procedures give the same
@@ -69,9 +70,15 @@ def procedure_draws(
         raise ValueError(f"{name}: unknown procedure {procedure!r}")
     if validation is None or validation.empty:
         raise ValueError(f"{name}: the validation procedure needs the predictions of the validation molecules")
+    subsets = sorted(held_back["subset"].unique())
+    if len(subsets) != 2:
+        raise ValueError(f"{name}: expected two held-back subsets, found {subsets}")
     table = pd.concat([held_back, validation], ignore_index=True)
     calibration = np.arange(len(table)) >= len(held_back)
-    yield 0, table, calibration, ~calibration
+    for draw, subset in enumerate(subsets):
+        test = np.zeros(len(table), dtype=bool)
+        test[: len(held_back)] = (held_back["subset"] == subset).to_numpy()
+        yield draw, table, calibration, test
 
 
 def conformal_shifts(

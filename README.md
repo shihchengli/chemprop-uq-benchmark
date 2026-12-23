@@ -612,9 +612,9 @@ uv run uqbench --scheme cluster calibration-procedures-figure   # the two figure
 (no GPU). **exchangeable**: the two held-back subsets are pooled and divided at random into halves, twice per repeat
 (`redraws` in `config/procedures.yaml`; draw 0 is the draw of the benchmark). **shift**: one held-back subset calibrates
 and the other tests, and then the reverse. **validation**: the molecules that selected the epoch of the models
-calibrate, and all the held-back molecules test. Under the cluster split the validation and held-back subsets hold
-different clusters, so `shift` is the control for `validation`: the difference between them is the effect of having
-selected the models on the calibration molecules. The `exchangeable` draw 0 and the `shift` rows are those of
+calibrate, and each of the two held-back subsets tests in turn (two draws, as in `shift`). Under the cluster split the
+validation and held-back subsets hold different clusters, so `shift` is the control for `validation`: the difference
+between them is the effect of having selected the models on the calibration molecules. The `exchangeable` draw 0 and the `shift` rows are those of
 `results/<scheme>/metrics_*.csv`, as the draws and the measures are the same functions.
 Naming a few datasets after the command runs only those: the rows of the others stay in the tables, and a name without
 predictions in the manifest is refused.

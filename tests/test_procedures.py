@@ -30,12 +30,21 @@ def test_shift_has_two_draws_that_swap_the_subsets():
     assert len(ours) == 2 and np.array_equal(ours[0][2], ours[1][3])
 
 
-def test_validation_calibrates_on_the_validation_rows_and_tests_on_all_held_back_rows():
+def test_validation_calibrates_on_the_validation_rows_and_tests_on_each_held_back_subset_in_turn():
     held_back, validation = predictions(seed=1), validation_rows()
-    ((draw, table, calibration, test),) = list(procedure_draws(held_back, validation, "validation", 2, "d/repeat_0"))
-    assert draw == 0 and len(table) == len(held_back) + len(validation)
-    assert calibration.sum() == len(validation) and test.sum() == len(held_back) and not (calibration & test).any()
-    assert not set(table.loc[calibration, "id"]) & set(table.loc[test, "id"])
+    ours = list(procedure_draws(held_back, validation, "validation", 2, "d/repeat_0"))
+    assert [draw for draw, *_ in ours] == [0, 1]
+    for (draw, table, calibration, test), subset in zip(ours, sorted(held_back["subset"].unique())):
+        assert len(table) == len(held_back) + len(validation)
+        assert calibration.sum() == len(validation) and not (calibration & test).any()
+        assert test.sum() == (held_back["subset"] == subset).sum() and (table.loc[test, "subset"] == subset).all()
+        assert not set(table.loc[calibration, "id"]) & set(table.loc[test, "id"])
+    assert not (ours[0][3] & ours[1][3]).any() and (ours[0][3] | ours[1][3]).sum() == len(held_back)
+
+
+def test_validation_needs_the_two_held_back_subsets():
+    with pytest.raises(ValueError, match="two held-back subsets"):
+        list(procedure_draws(predictions().assign(subset=0), validation_rows(), "validation", 2, "d/repeat_0"))
 
 
 def test_validation_without_validation_rows_is_refused():
@@ -71,7 +80,8 @@ def test_evaluating_a_repeat_gives_every_procedure_and_draw_with_relative_delta(
     conformal = interval[(interval.calibration == "conformal") & (interval.method == "quantile")]
     assert conformal["delta"].notna().all() and conformal["relative_delta"].notna().all()
     assert interval.loc[interval.calibration == "raw", "delta"].isna().all()
-    assert (interval.loc[interval.procedure == "validation", "n_test"] == 4000).all()
+    assert (interval.loc[interval.procedure == "validation", "n_test"] == 2000).all()
+    assert sorted(interval.loc[interval.procedure == "validation", "draw"].unique()) == [0, 1]
     assert (interval.loc[interval.procedure == "validation", "n_calibration"] == 400).all()
     assert {"dataset", "target", "repeat", "procedure", "draw", "method", "calibration", "coverage"} <= set(interval)
 
