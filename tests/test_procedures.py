@@ -1,11 +1,13 @@
 import math
 
 import numpy as np
+import pandas as pd
 import pytest
+import scipy.stats
 from test_metrics import predictions
 
 from uqbench.metrics import conformalize, draws, quantile_bounds
-from uqbench.procedures import PROCEDURES, conformal_shifts, evaluate_repeat, procedure_draws
+from uqbench.procedures import PROCEDURES, conformal_shifts, evaluate_repeat, paired_differences, procedure_draws, summarize_procedures
 
 ANALYSIS = {"sigma_alpha": 0.3173, "ence_bins": 50}
 
@@ -72,3 +74,51 @@ def test_evaluating_a_repeat_gives_every_procedure_and_draw_with_relative_delta(
     assert (interval.loc[interval.procedure == "validation", "n_test"] == 4000).all()
     assert (interval.loc[interval.procedure == "validation", "n_calibration"] == 400).all()
     assert {"dataset", "target", "repeat", "procedure", "draw", "method", "calibration", "coverage"} <= set(interval)
+
+
+def coverage_table(coverage_by_procedure, alpha=0.1):
+    """The interval table of one dataset, target and method: a row per repeat and procedure, with the given coverages."""
+    rows = [
+        {"dataset": "a", "target": "t", "repeat": repeat, "procedure": procedure, "draw": 0, "method": "quantile",
+         "calibration": "conformal", "alpha": alpha, "n_calibration": 5, "n_test": 9, "coverage": coverage,
+         "mean_width": 1.0, "median_width": 1.0, "interval_score": 1.0, "delta": 1.0, "relative_delta": 1.0}
+        for procedure, coverages in coverage_by_procedure.items()
+        for repeat, coverage in enumerate(coverages)
+    ]  # fmt: skip
+    return pd.DataFrame(rows)
+
+
+def test_draws_are_averaged_before_the_repeats_and_infinite_deltas_are_counted_not_averaged():
+    interval = pd.DataFrame(
+        {"dataset": "a", "target": "t", "repeat": [0, 0, 1, 1], "procedure": "shift", "draw": [0, 1, 0, 1],
+         "method": "quantile", "calibration": "conformal", "alpha": 0.1, "n_calibration": 5, "n_test": 9,
+         "coverage": [0.8, 0.9, 0.7, 0.9], "mean_width": 1.0, "median_width": 1.0, "interval_score": 1.0,
+         "delta": [1.0, math.inf, 2.0, 4.0], "relative_delta": [1.0, math.inf, 2.0, 4.0]}
+    )  # fmt: skip
+    _, summary = summarize_procedures(pd.DataFrame(), interval)
+    (row,) = summary.itertuples()
+    assert row.repeats == 2 and row.coverage_mean == pytest.approx(0.825)
+    assert row.delta_mean == pytest.approx(2.0)  # (1.0 + 3.0) / 2: the infinite delta of repeat 0 is left out
+    assert row.n_infinite_delta == 1
+
+
+def test_paired_differences_pair_by_repeat_and_use_the_t_interval():
+    table = coverage_table({"exchangeable": [0.9] * 5, "validation": [0.8, 0.8, 0.8, 0.8, 0.9]})
+    differences = paired_differences(pd.DataFrame(), table)
+    (row,) = differences[(differences.reference == "exchangeable") & (differences.measure == "coverage")].itertuples()
+    assert row.difference_mean == pytest.approx(-0.08) and row.n_repeats == 5
+    assert row.difference_half_width == pytest.approx(scipy.stats.t.ppf(0.975, 4) * np.std([-0.1] * 4 + [0.0], ddof=1) / np.sqrt(5))
+
+
+def test_paired_differences_skip_levels_that_only_one_procedure_has():
+    table = pd.concat(
+        [coverage_table({"exchangeable": [0.9] * 5, "validation": [0.8] * 5}, alpha=0.1), coverage_table({"validation": [0.8] * 5}, alpha=0.01)]
+    )
+    assert set(paired_differences(pd.DataFrame(), table)["alpha"].dropna()) == {0.1}
+
+
+def test_a_single_repeat_has_no_interval_for_the_difference():
+    table = coverage_table({"exchangeable": [0.9], "validation": [0.8]})
+    differences = paired_differences(pd.DataFrame(), table)
+    row = differences[(differences.reference == "exchangeable") & (differences.measure == "coverage")].iloc[0]
+    assert row["n_repeats"] == 1 and np.isnan(row["difference_half_width"])
