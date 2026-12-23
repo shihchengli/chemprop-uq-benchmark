@@ -825,6 +825,13 @@ def drawn_curves(monkeypatch, name):
     return saved[0]
 
 
+@pytest.mark.parametrize("name", ["rmse_qm9_co_training", "cal_qm9_co_training"])
+def test_the_curves_of_the_12_qm9_targets_are_four_rows_of_three_panels(monkeypatch, name):
+    fig, _ = drawn_curves(monkeypatch, name)
+    assert fig.axes[0].get_subplotspec().get_gridspec().get_geometry() == (4, 3)
+    assert len([ax for ax in fig.axes if ax.get_title()]) == len(figures.QM9_TARGETS) == 12
+
+
 def diagonals(ax):
     return [line for line in ax.lines if list(line.get_xdata()) == [0, 1] and list(line.get_ydata()) == [0, 1]]
 
@@ -908,3 +915,118 @@ def test_the_curves_of_the_other_datasets_are_a_grid_of_three_by_three_in_the_st
     assert set(numbers["panel"]) == {title for title, _, _ in figures.GROUPS["other"]}
     assert figures.figure_datasets(name) == [dataset for _, dataset, _ in figures.GROUPS["other"]] and figures.reads_predictions(name)
     assert fig.get_size_inches()[0] == 7.0
+
+
+# --- the midpoint of the quantile models, for the Supporting Information ----------------------------------------
+
+
+MIDPOINT_FIGURES = {
+    "midpoint_quantiles": "quantile",
+    "midpoint_distribution": "distribution",
+}
+
+
+def test_the_empirical_quantile_levels_are_the_shares_of_the_test_targets_below_the_bounds_of_qr_and_cqr():
+    y = np.arange(10.0)
+    lower, upper = np.full(10, 3.5), np.full(10, 6.5)
+    calibration = np.arange(10) < 5
+    # QR: no test target (5..9) is below 3.5 and two (5, 6) are below 6.5. The conformal scores of the calibration
+    # targets are 3.5, 2.5, 1.5, 0.5, -0.5; at alpha 0.4 the shift is the 4th smallest, 2.5, so the bounds are 1 and 9.
+    levels = figures.empirical_quantile_levels(y, lower, upper, calibration, ~calibration, 0.4)
+    assert levels == {"QR": (0.0, 0.4), "CQR": (0.0, 1.0)}
+    # a pair that is not in order is put in order first, as everywhere else
+    assert figures.empirical_quantile_levels(y, upper, lower, calibration, ~calibration, 0.4) == levels
+
+
+def test_a_density_integrates_to_one_and_peaks_where_the_values_are():
+    values = np.random.default_rng(0).normal(3.0, 0.5, 2000)
+    grid = np.linspace(-2, 8, 1001)
+    density = figures.density(values, grid)
+    assert np.trapezoid(density, grid) == pytest.approx(1.0, abs=0.01)
+    assert grid[np.argmax(density)] == pytest.approx(3.0, abs=0.2)
+
+
+@pytest.mark.parametrize("name", MIDPOINT_FIGURES)
+def test_the_midpoint_figures_are_registered_for_the_15_datasets_and_read_the_predictions(name):
+    assert figures.FIGURES[name].kind == MIDPOINT_FIGURES[name]
+    assert figures.figure_datasets(name) == list(dict.fromkeys(dataset for _, dataset, _ in figures.forest_panels()))
+    assert len(figures.figure_datasets(name)) == 15
+    assert figures.reads_predictions(name) and figures.metric_table(name) is None
+
+
+def drawn_midpoint(monkeypatch, name):
+    """Draw a figure of the midpoints from made-up values. Return the figure and its numbers."""
+    saved = []
+
+    def levels(root, dataset, target, scheme):
+        rows = [
+            (method, alpha, side, repeat, expected, expected + (0.03 if method == "QR" else 0.0) + 0.01 * repeat)
+            for method in ("QR", "CQR")
+            for alpha in (0.8, 0.3173, 0.1)
+            for side, expected in (("lower", alpha / 2), ("upper", 1 - alpha / 2))
+            for repeat in range(3)
+        ]
+        return pd.DataFrame(rows, columns=["method", "alpha", "side", "repeat", "expected", "observed"])
+
+    def samples(root, dataset, target, scheme):
+        generator = np.random.default_rng(len(dataset))
+        y = generator.normal(5.0, 2.0, 400)
+        return y, y + generator.normal(0.0, 0.5, 400)
+
+    monkeypatch.setattr(figures, "quantile_level_values", levels)
+    monkeypatch.setattr(figures, "midpoint_samples", samples)
+    monkeypatch.setattr(figures, "dataset_sizes", lambda root: {dataset: 1000 + position for position, dataset in enumerate(figures.SIZE_ORDER)})
+    monkeypatch.setattr(figures, "load_analysis", lambda root: {"sigma_alpha": 0.3173})
+    monkeypatch.setattr(figures, "save", lambda fig, root, name, numbers, scheme: saved.append((fig, numbers)) or [])
+    figures.draw_figure(Path("."), name, "cluster")
+    return saved[0]
+
+
+def panel_label(ax):
+    """The lettered title of a panel: the one above it, or the text inside it."""
+    return ax.get_title(loc="left") or "".join(text.get_text() for text in ax.texts)
+
+
+@pytest.mark.parametrize("name", MIDPOINT_FIGURES)
+def test_the_midpoint_figures_are_five_rows_of_three_lettered_panels_from_the_largest_to_the_smallest_dataset(monkeypatch, name):
+    fig, numbers = drawn_midpoint(monkeypatch, name)
+    panels = figures.forest_panels()
+    assert fig.axes[0].get_subplotspec().get_gridspec().get_geometry() == (5, 3)
+    axes = [ax for ax in fig.axes if panel_label(ax)]
+    assert [panel_label(ax)[:4] for ax in axes] == [f"({'abcdefghijklmno'[i]}) " for i in range(15)]
+    assert [title for title, _, _ in panels] == [panel_label(ax)[4:].rsplit(" (", 1)[0] for ax in axes]
+    assert set(numbers["panel"]) == {title for title, _, _ in panels}
+    assert fig.get_size_inches()[0] == 7.0
+    assert "Median" not in set(numbers.get("method", [])) | set(numbers.get("series", []))  # nothing of the model with three heads
+
+
+def test_the_quantile_levels_of_qr_are_open_and_those_of_cqr_filled_in_the_color_of_qr_and_joined_by_a_line(monkeypatch):
+    fig, numbers = drawn_midpoint(monkeypatch, "midpoint_quantiles")
+    ax = fig.axes[0]
+    lines = {container.get_label(): container.lines[0] for container in ax.containers}  # the data line of each error-bar container
+    assert set(lines) == {"QR", "CQR"}
+    assert lines["QR"].get_color() == lines["CQR"].get_color() == figures.FOREST_COLORS["QR"]
+    assert (lines["QR"].get_linestyle(), lines["CQR"].get_linestyle()) == ("--", "-")
+    assert lines["QR"].get_markerfacecolor() == "white" and lines["CQR"].get_markerfacecolor() == figures.FOREST_COLORS["QR"]
+    assert list(lines["QR"].get_xdata()) == sorted(lines["QR"].get_xdata()) and len(lines["QR"].get_xdata()) == 6  # both sides of 3 levels
+    diagonal = [line for line in ax.lines if line.get_color() == "black" and line.get_linestyle() == ":"]
+    assert len(diagonal) == 1 and list(diagonal[0].get_xdata()) == [0, 1]
+
+
+def test_the_distributions_draw_the_midpoint_in_the_color_of_qr_against_the_target_in_black(monkeypatch):
+    fig, numbers = drawn_midpoint(monkeypatch, "midpoint_distribution")
+    assert set(numbers["series"]) == {"Midpoint", "Target"}
+    lines = {line.get_label(): line for line in fig.axes[0].lines}
+    assert lines["Midpoint"].get_color() == figures.FOREST_COLORS["QR"] and lines["Target"].get_color() == "black"
+
+
+def test_the_titles_of_the_quantile_levels_are_inside_the_boxes_in_the_upper_left_corner_and_those_of_the_distributions_above_them(monkeypatch):
+    fig, _ = drawn_midpoint(monkeypatch, "midpoint_quantiles")
+    axes = [ax for ax in fig.axes if panel_label(ax)]
+    assert len(axes) == 15 and all(not ax.get_title(loc="left") and len(ax.texts) == 1 for ax in axes)
+    for ax in axes:
+        (text,) = ax.texts
+        assert text.get_transform() == ax.transAxes and text.get_position()[0] < 0.1 and text.get_position()[1] > 0.9
+        assert text.get_ha() == "left" and text.get_va() == "top" and text.get_fontweight() == "bold"
+    fig, _ = drawn_midpoint(monkeypatch, "midpoint_distribution")
+    assert all(ax.get_title(loc="left") and not ax.texts for ax in fig.axes if panel_label(ax))

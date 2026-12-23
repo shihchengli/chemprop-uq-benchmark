@@ -99,6 +99,14 @@ Kinds of figure
         Distribution of the CQR standard deviation of the test molecules (first
         draw of each repeat), divided by its median in that repeat and pooled.
         The file keeps the manuscript's name; the level is ``sigma_alpha``.
+    ``midpoint_quantiles``, ``midpoint_distribution``
+        What the midpoint of the interval of the quantile models gives (the point prediction of the manuscript), for
+        the 15 datasets of the forest plots (from the largest to the smallest) in five rows of three panels. The
+        quantile levels: the share of the test targets below each bound of QR and of CQR, against the level the bound
+        is meant to have, at the levels of the models. The distributions: of the midpoint and of the target, over the
+        molecules held out in the repeats. The midpoint is that of the interval at ``sigma_alpha`` (the one of the
+        standard deviation of CQR), the same for QR and CQR. There is no figure of a model with a third output head,
+        which this benchmark does not train.
 """
 
 from __future__ import annotations
@@ -118,6 +126,7 @@ from .metrics import (
     mean_and_variance,
     normal_quantile,
     quantile_bounds,
+    quantile_levels,
     repeat_predictions,
     results_dir,
 )
@@ -282,7 +291,18 @@ class Selected:
     columns: int = 3
 
 
-FIGURES: dict[str, Curves | Coverage | Bars | Forest | Selected | str] = {
+@dataclass(frozen=True)
+class Midpoint:
+    """The quantile levels (``quantile``) or the distribution of the midpoint of the interval and of the target
+    (``distribution``) of the 15 datasets of the forest plots, in a grid of three columns drawn in the style of the
+    forest plots."""
+
+    kind: str
+    size: tuple[float, float]  # inches; 7.0 wide: a two-column page
+    columns: int = 3
+
+
+FIGURES: dict[str, Curves | Coverage | Bars | Forest | Selected | Midpoint | str] = {
     "rmse_lower-N": Curves("rmse", "lower-N", columns=2),
     "cal_lower-N": Curves("cal", "lower-N", columns=2),
     "rmse_higher-N": Curves("rmse", "higher-N", methods=UNCALIBRATED, anchor=(0.35, 0.4)),
@@ -291,8 +311,8 @@ FIGURES: dict[str, Curves | Coverage | Bars | Forest | Selected | str] = {
     "cal_tdc": Curves("cal", "tdc", methods=UNCALIBRATED, qr_levels=True, conformal=("CMVE", "CQR"), legend_row=True),
     "rmse_adme": Curves("rmse", "adme", methods=UNCALIBRATED, legend_row=True, columns=3),
     "cal_adme": Curves("cal", "adme", methods=UNCALIBRATED, qr_levels=True, conformal=("CMVE", "CQR"), legend_row=True, columns=3),
-    "rmse_qm9_co_training": Curves("rmse", "qm9_co_training", methods=UNCALIBRATED, legend_row=True),
-    "cal_qm9_co_training": Curves("cal", "qm9_co_training", methods=UNCALIBRATED, qr_levels=True, conformal=("CMVE", "CQR"), legend_row=True),
+    "rmse_qm9_co_training": Curves("rmse", "qm9_co_training", methods=UNCALIBRATED, legend_row=True, columns=3),
+    "cal_qm9_co_training": Curves("cal", "qm9_co_training", methods=UNCALIBRATED, qr_levels=True, conformal=("CMVE", "CQR"), legend_row=True, columns=3),
     **{f"{measure}_1": Bars(measure, "1", 0.35) for measure in BAR_MEASURES},
     "rmse_1": Bars("rmse", "1", 0.12, methods=UNCALIBRATED, legend_row=True),
     "rmse-15-datasets": Bars("rmse", "all", 0.0, methods=UNCALIBRATED, legend_row=True, rows=2),
@@ -318,6 +338,8 @@ FIGURES: dict[str, Curves | Coverage | Bars | Forest | Selected | str] = {
     "cal_residual_selected": Selected("residual", size=(7.0, 4.5)),
     "rmse_other": Selected("rmse", size=(7.0, 6.6), group="other"),  # the nine datasets of the Supporting Information
     "cal_other": Selected("cal", size=(7.0, 7.6), group="other"),
+    "midpoint_quantiles": Midpoint("quantile", size=(7.0, 8.8)),
+    "midpoint_distribution": Midpoint("distribution", size=(7.0, 8.4)),
 }
 
 
@@ -326,6 +348,8 @@ def figure_datasets(name: str) -> list[str]:
     figure = FIGURES[name]
     if isinstance(figure, (Curves, Coverage, Selected)):
         panels = GROUPS[figure.group]
+    elif isinstance(figure, Midpoint):
+        panels = forest_panels()
     elif isinstance(figure, Bars):
         panels = BAR_GROUPS[figure.group]
     elif isinstance(figure, Forest):
@@ -1221,6 +1245,127 @@ def residual_figure(root: Path, name: str, scheme: str) -> list[Path]:
         return save(fig, root, name, pd.concat(numbers, ignore_index=True), scheme)
 
 
+# --- the midpoint of the quantile models ------------------------------------------------------
+
+
+def empirical_quantile_levels(y, lower, upper, calibration, test, alpha) -> dict[str, tuple[float, float]]:
+    """Return method -> (the share of the test targets at or below the lower bound, and below the upper one) for QR and CQR.
+
+    The bounds are those of the models of the level ``alpha``, put in order first; those of CQR are moved by the
+    conformal quantile of the calibration rows. A bound of a perfectly calibrated method has the level it was trained
+    at: ``alpha / 2`` for the lower one and ``1 - alpha / 2`` for the upper one.
+    """
+    lower, upper = quantile_bounds(lower, upper)
+    ends = {"QR": (lower, upper), "CQR": conformalize(y, lower, upper, calibration, alpha)}
+    return {label: (float(np.mean(y[test] <= low[test])), float(np.mean(y[test] <= high[test]))) for label, (low, high) in ends.items()}
+
+
+def quantile_level_values(root: Path, dataset: str, target: str | None, scheme: str) -> pd.DataFrame:
+    """Return the observed quantile level of QR and CQR for every level of their models, side and repeat (draws averaged)."""
+    redraws = load_analysis(root)["redraws"]
+    rows = []
+    for repeat in range(load_training(root)["repeats"]):
+        table = target_table(root, dataset, target, repeat, scheme)
+        y = table["y"].to_numpy()
+        alphas = quantile_levels(table)
+        observed = {(method, alpha, side): [] for method in ("QR", "CQR") for alpha in alphas for side in (0, 1)}
+        for _, calibration, test in draws(table, "exchangeable", redraws, f"{dataset}/repeat_{repeat}"):
+            for alpha in alphas:
+                lower, upper = table[f"quantile_{alpha}_lower"].to_numpy(), table[f"quantile_{alpha}_upper"].to_numpy()
+                for method, ends in empirical_quantile_levels(y, lower, upper, calibration, test, alpha).items():
+                    for side in (0, 1):
+                        observed[method, alpha, side].append(ends[side])
+        for (method, alpha, side), found in observed.items():
+            expected = alpha / 2 if side == 0 else 1 - alpha / 2
+            rows.append((method, alpha, ("lower", "upper")[side], repeat, expected, float(np.mean(found))))
+    return pd.DataFrame(rows, columns=["method", "alpha", "side", "repeat", "expected", "observed"])
+
+
+def midpoint_samples(root: Path, dataset: str, target: str | None, scheme: str) -> tuple[np.ndarray, np.ndarray]:
+    """Return the targets and the midpoints of the interval at ``sigma_alpha`` of the molecules held out in every repeat."""
+    alpha = load_analysis(root)["sigma_alpha"]
+    targets, midpoints = [], []
+    for repeat in range(load_training(root)["repeats"]):
+        table = target_table(root, dataset, target, repeat, scheme)
+        lower, upper = quantile_bounds(table[f"quantile_{alpha}_lower"].to_numpy(), table[f"quantile_{alpha}_upper"].to_numpy())
+        targets.append(table["y"].to_numpy())
+        midpoints.append((lower + upper) / 2)
+    return np.concatenate(targets), np.concatenate(midpoints)
+
+
+def density(values: np.ndarray, grid: np.ndarray) -> np.ndarray:
+    """Return the Gaussian kernel density estimate of ``values`` on ``grid``."""
+    from scipy import stats
+
+    return stats.gaussian_kde(values)(grid)
+
+
+def midpoint_figure(root: Path, name: str, scheme: str) -> list[Path]:
+    """Draw the quantile levels, or the distributions of the midpoint and of the target, of the 15 datasets.
+
+    The quantile levels have QR and CQR at the levels of their models, as in the calibration curves: markers with
+    error bars joined by a line, open and dashed for QR, filled and solid for CQR, in the color of QR; the black
+    dotted diagonal is the perfect calibration; the title of each panel is inside it, in the upper left corner. The distributions are kernel density estimates, with the midpoint in
+    the color of QR (it is the same for QR and CQR) and the target in black.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    figure = FIGURES[name]
+    panels = forest_panels()
+    sizes = dataset_sizes(root)
+    quantile = figure.kind == "quantile"
+    color = FOREST_COLORS["QR"]
+    numbers = []
+    with plt.rc_context():  # the style ends with the figure
+        matplotlib.rcdefaults()
+        plt.rcParams.update(FOREST_STYLE | BOXED)
+        rows = int(np.ceil(len(panels) / figure.columns))
+        fig, axes = plt.subplots(rows, figure.columns, figsize=figure.size, sharex=quantile, sharey=quantile, squeeze=False)
+        for position, (ax, (title, dataset, target)) in enumerate(zip(axes.ravel(), panels)):
+            if quantile:
+                values = quantile_level_values(root, dataset, target, scheme)
+                ax.plot([0, 1], [0, 1], color="black", linestyle=":", linewidth=1.0, zorder=1)
+                for method in ("QR", "CQR"):
+                    part = values[values["method"] == method]
+                    expected = np.sort(part["expected"].unique())
+                    per_repeat = part.pivot_table(index="repeat", columns="expected", values="observed")[expected].to_numpy()
+                    mean, half_width = mean_and_interval(per_repeat)
+                    ax.errorbar(
+                        expected, mean, yerr=half_width, color=color, linestyle="--" if method == "QR" else "-", linewidth=1.2, marker="o", markersize=3.6,
+                        markerfacecolor="white" if method == "QR" else color, markeredgewidth=1.0, capsize=1.5, elinewidth=0.8, label=method,
+                    )  # fmt: skip
+                    numbers.append(pd.DataFrame({"panel": title, "method": method, "x": expected, "mean": mean, "half_width": half_width}))
+                ax.set_xlim(0, 1)
+                ax.set_ylim(0, 1)
+                ax.set_aspect("equal")
+            else:
+                y, midpoint = midpoint_samples(root, dataset, target, scheme)
+                low, high = np.percentile(y, [0.5, 99.5])
+                grid = np.linspace(low - 0.05 * (high - low), high + 0.05 * (high - low), 400)
+                series = {"Target": (y, "black"), "Midpoint": (midpoint, color)}
+                for label, (sample, line) in series.items():
+                    heights = density(sample, grid)
+                    ax.plot(grid, heights, color=line, linewidth=1.3, label=label)
+                    numbers.append(pd.DataFrame({"panel": title, "series": label, "x": grid, "y": heights}))
+                ax.set_ylim(bottom=0)
+            label = f"({'abcdefghijklmno'[position]}) {title} ({sizes[dataset]:,})"
+            if quantile:  # inside the box, in the upper left corner where the curves are not
+                ax.text(0.04, 0.96, label, transform=ax.transAxes, ha="left", va="top", fontsize=plt.rcParams["axes.titlesize"], fontweight="bold")
+            else:
+                ax.set_title(label, loc="left", fontweight="bold")
+        xlabel = {"quantile": "Nominal quantile level", "distribution": "Prediction or target value"}[figure.kind]
+        for ax in axes[-1]:
+            ax.set_xlabel(xlabel)
+        for ax in axes[:, 0]:
+            ax.set_ylabel("Observed quantile level" if quantile else "Density")
+        handles, names = axes[0][0].get_legend_handles_labels()
+        fig.legend([h[0] if isinstance(h, tuple) else h for h in handles], names, loc="outside lower center", ncol=len(names), handlelength=2.4, markerscale=1.2)
+        return save(fig, root, name, pd.concat(numbers, ignore_index=True), scheme)
+
+
 def draw_figure(root: Path, name: str, scheme: str = DEFAULT_SCHEME) -> list[Path]:
     """Draw one figure of a scheme. Return the files written."""
     figure = FIGURES[name]
@@ -1234,6 +1379,8 @@ def draw_figure(root: Path, name: str, scheme: str = DEFAULT_SCHEME) -> list[Pat
         return forest_figure(root, name, scheme)
     if isinstance(figure, Selected):
         return residual_figure(root, name, scheme) if figure.kind == "residual" else selected_figure(root, name, scheme)
+    if isinstance(figure, Midpoint):
+        return midpoint_figure(root, name, scheme)
     return distribution_figure(root, name, scheme)
 
 
