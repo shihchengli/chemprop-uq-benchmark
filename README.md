@@ -471,7 +471,7 @@ half-width, so an interval that the conformal shift narrows past nothing is the 
 confident one, with no standard deviation (it counts as `n_unusable_sigma` and is never within
 its interval). The same rule serves the conformalized variance methods. The quantile pairs
 that are inverted are few for the benchmark datasets (at 0.3173 under 0.5% of the held-back rows,
-at the widest levels under 2%) but many for molecules far from the training domain
+at the levels 0.2 and 0.4 under 2%, pooled over the repeats) but many for molecules far from the training domain
 (789 of 21,298 test molecules of `heavy_atoms_h298`, all of them with up to 6 heavy atoms; 80
 of 810 for the Stokes discovery molecules). Sorting is a repair of the outputs of the models
 that exist; a head that cannot invert them (a softplus on the interval) needs new models.
