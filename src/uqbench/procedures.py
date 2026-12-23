@@ -128,8 +128,8 @@ def evaluate_repeat(
                 for row in interval_new:
                     key = (row["method"], row["alpha"])
                     row["delta"] = shifts[key] if row["calibration"] == "conformal" else math.nan
-                    with np.errstate(divide="ignore", invalid="ignore"):
-                        row["relative_delta"] = row["delta"] / raw_width[key] if row["calibration"] == "conformal" else math.nan
+                    with np.errstate(divide="ignore", invalid="ignore"):  # a zero raw width gives infinity, as numpy divides
+                        row["relative_delta"] = float(np.float64(row["delta"]) / np.float64(raw_width[key])) if row["calibration"] == "conformal" else math.nan
                 sigma_rows += [label | row for row in sigma_new]
                 interval_rows += [label | row for row in interval_new]
     return pd.DataFrame(sigma_rows), pd.DataFrame(interval_rows)
@@ -231,7 +231,9 @@ def calibration_procedures(root: Path, datasets: list[str] | None = None, worker
     """Compare the calibration procedures on every repeat of the datasets and write the tables, summaries and differences.
 
     The datasets are those of the benchmark forest plots by default. Nothing is written, and False is returned, if the
-    predictions of the validation molecules of some repeat are missing or differ from the manifest.
+    predictions of the validation molecules of some repeat are missing or differ from the manifest. The rows of the datasets that are not
+    named stay in the tables, so that a run of a few datasets updates theirs only. A name that has no predictions in the
+    manifest is refused.
     """
     if not datasets:
         from .figures import forest_panels
@@ -240,6 +242,10 @@ def calibration_procedures(root: Path, datasets: list[str] | None = None, worker
     folds = manifest_folds(root, scheme, datasets)
     if not folds:
         print(f"  {scheme}: no predictions in the manifest. {HOW_TO_GET}")
+        return False
+    unknown = [dataset for dataset in datasets if dataset not in {name for name, _ in folds}]
+    if unknown:
+        print(f"  {scheme}: no predictions in the manifest for {', '.join(unknown)}. Nothing was written.")
         return False
     absent = missing_validation(root, scheme, folds)
     for dataset, repeat in absent:
@@ -261,6 +267,12 @@ def calibration_procedures(root: Path, datasets: list[str] | None = None, worker
         print(f"  {error}")
         return False
     tables = [pd.concat([result[index] for result in done], ignore_index=True) for index in range(2)]
+    for index, name in enumerate(OUTPUTS):  # the datasets that were not run keep their rows
+        stored_file = root / results_dir(scheme) / f"calibration_procedures_{name}.csv"
+        if stored_file.exists():
+            kept = pd.read_csv(stored_file)
+            kept = kept[~kept["dataset"].isin({dataset for dataset, _ in folds})]
+            tables[index] = pd.concat([kept, tables[index]], ignore_index=True) if len(kept) else tables[index]
     texts = [table.to_csv(index=False, lineterminator="\n", float_format="%.8g") for table in tables]
     for name, text in zip(OUTPUTS, texts):
         write_if_changed(root / results_dir(scheme) / f"calibration_procedures_{name}.csv", text.encode())
@@ -271,7 +283,7 @@ def calibration_procedures(root: Path, datasets: list[str] | None = None, worker
         write_if_changed(reports / f"calibration_procedures_{name}_summary.csv", summary.to_csv(index=False, lineterminator="\n", float_format="%.6g").encode())
     differences = paired_differences(*stored).to_csv(index=False, lineterminator="\n", float_format="%.6g")
     write_if_changed(reports / "calibration_procedures_differences.csv", differences.encode())
-    print(f"{len(folds)} repeats of {len({dataset for dataset, _ in folds})} datasets: {len(stored[1])} interval rows in {results_dir(scheme)}")
+    print(f"{len(folds)} repeats of {len({dataset for dataset, _ in folds})} datasets run; the tables of {results_dir(scheme)} hold {len(stored[1])} interval rows of {stored[1]['dataset'].nunique()} datasets")
     return True
 
 

@@ -616,6 +616,8 @@ calibrate, and all the held-back molecules test. Under the cluster split the val
 different clusters, so `shift` is the control for `validation`: the difference between them is the effect of having
 selected the models on the calibration molecules. The `exchangeable` draw 0 and the `shift` rows are those of
 `results/<scheme>/metrics_*.csv`, as the draws and the measures are the same functions.
+Naming a few datasets after the command runs only those: the rows of the others stay in the tables, and a name without
+predictions in the manifest is refused.
 
 It writes `results/<scheme>/calibration_procedures_sigma.csv` and `..._interval.csv` (one row per repeat, procedure,
 draw, method and calibration, with the measures of stage 5; the intervals also have `delta`, the conformal shift in the

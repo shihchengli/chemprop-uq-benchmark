@@ -258,3 +258,52 @@ def test_the_command_line_draws_the_figure(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(procedures, "procedures_figure", lambda root, scheme: [tmp_path / f"{scheme}.pdf"])
     cli.main(["--root", str(tmp_path), "--scheme", "cluster", "calibration-procedures-figure"])
     assert str(tmp_path / "cluster.pdf") in capsys.readouterr().out
+
+
+def test_a_zero_raw_width_gives_an_infinite_relative_shift_instead_of_stopping_the_study():
+    table = predictions(seed=1).assign(target="t")
+    for column in [name for name in table if name.startswith("quantile_") and name.endswith("_upper")]:
+        table[column] = table[column.replace("_upper", "_lower")]  # collapsed intervals: the raw median width is zero
+    _, interval = evaluate_repeat(table, validation_rows().assign(target="t"), "d", 0, ANALYSIS, 2)
+    collapsed = interval[(interval.method == "quantile") & (interval.calibration == "conformal")]
+    assert (collapsed["relative_delta"] == math.inf).all() and collapsed["delta"].notna().all()
+
+
+def test_the_shift_rows_and_draw_0_of_the_exchangeable_rows_are_those_of_the_benchmark():
+    from uqbench.metrics import evaluate_draw, quantile_levels
+
+    table = predictions(seed=1).assign(target="t")
+    sigma, interval = evaluate_repeat(table, validation_rows().assign(target="t"), "d", 0, ANALYSIS, 2)
+    expected_sigma, expected_interval = [], []
+    for protocol in ("exchangeable", "shift"):
+        for draw, calibration, test in draws(table, protocol, 1, "d/repeat_0"):
+            label = {"dataset": "d", "target": "t", "repeat": 0, "procedure": protocol, "draw": draw}
+            new = evaluate_draw(table, calibration, test, quantile_levels(table), ANALYSIS["sigma_alpha"], ANALYSIS["ence_bins"])
+            expected_sigma += [label | row for row in new[0]]
+            expected_interval += [label | row for row in new[1]]
+    for ours, expected in ((sigma, expected_sigma), (interval, expected_interval)):
+        ours = ours[ours["procedure"].isin(["exchangeable", "shift"]) & ((ours["procedure"] == "shift") | (ours["draw"] == 0))]
+        expected = pd.DataFrame(expected)
+        pd.testing.assert_frame_equal(ours[expected.columns].reset_index(drop=True), expected.reset_index(drop=True))
+
+
+def test_a_name_that_is_not_in_the_manifest_stops_the_command_before_anything_is_written(tmp_path, monkeypatch, capsys):
+    from uqbench.procedures import calibration_procedures
+
+    root = repository(tmp_path, monkeypatch)
+    assert not calibration_procedures(root, ["example", "exmaple"], workers=1)
+    assert "exmaple" in capsys.readouterr().out and not any((root / name).exists() for name in FILES)
+
+
+def test_running_some_datasets_keeps_the_rows_of_the_others(tmp_path, monkeypatch):
+    from uqbench.procedures import calibration_procedures
+
+    root = repository(tmp_path, monkeypatch)
+    calibration_procedures(root, ["example"], workers=1)
+    for name in FILES[:2]:  # pretend that another dataset was run before
+        table = pd.read_csv(root / name)
+        pd.concat([table, table.assign(dataset="other")]).to_csv(root / name, index=False, float_format="%.8g", lineterminator="\n")
+    calibration_procedures(root, ["example"], workers=1)
+    interval = pd.read_csv(root / FILES[1])
+    assert set(interval["dataset"]) == {"example", "other"} and (interval["dataset"] == "other").sum() == (interval["dataset"] == "example").sum()
+    assert set(pd.read_csv(root / FILES[3])["dataset"]) == {"example", "other"}
