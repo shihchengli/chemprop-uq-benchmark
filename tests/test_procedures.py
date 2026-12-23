@@ -1,9 +1,13 @@
+import math
+
 import numpy as np
 import pytest
 from test_metrics import predictions
 
-from uqbench.metrics import draws
-from uqbench.procedures import PROCEDURES, procedure_draws
+from uqbench.metrics import conformalize, draws, quantile_bounds
+from uqbench.procedures import PROCEDURES, conformal_shifts, evaluate_repeat, procedure_draws
+
+ANALYSIS = {"sigma_alpha": 0.3173, "ence_bins": 50}
 
 
 def validation_rows(n=400, seed=2):
@@ -39,3 +43,32 @@ def test_validation_without_validation_rows_is_refused():
 
 def test_the_procedures_are_the_three_of_the_study():
     assert PROCEDURES == ("exchangeable", "shift", "validation")
+
+
+def test_the_shift_is_the_one_that_conformalize_applies():
+    table = predictions(alphas=(0.3173, 0.1))
+    calibration = np.arange(len(table)) < 2000
+    shifts = conformal_shifts(table, calibration, [0.3173, 0.1], 0.3173)
+    lower, upper = quantile_bounds(table["quantile_0.1_lower"].to_numpy(), table["quantile_0.1_upper"].to_numpy())
+    moved = conformalize(table["y"].to_numpy(), lower, upper, calibration, 0.1)
+    assert shifts[("quantile", 0.1)] == pytest.approx(moved[1][0] - upper[0])  # both ends move by the same shift
+    assert shifts[("quantile", 0.1)] == pytest.approx(lower[0] - moved[0][0])
+    assert set(shifts) >= {(m, a) for m in ("ensemble", "dropout", "mve", "evidential", "quantile") for a in (0.3173, 0.1)}
+
+
+def test_the_shift_is_infinite_when_the_calibration_set_is_too_small():
+    table = predictions(n=40)
+    calibration = np.arange(40) < 5
+    assert conformal_shifts(table, calibration, [0.1], 0.3173)[("mve", 0.1)] == math.inf
+
+
+def test_evaluating_a_repeat_gives_every_procedure_and_draw_with_relative_delta():
+    sigma, interval = evaluate_repeat(predictions(seed=1).assign(target="t"), validation_rows().assign(target="t"), "d", 0, ANALYSIS, 2)
+    assert set(interval["procedure"]) == set(PROCEDURES) == set(sigma["procedure"])
+    assert sorted(interval.loc[interval.procedure == "exchangeable", "draw"].unique()) == [0, 1]
+    conformal = interval[(interval.calibration == "conformal") & (interval.method == "quantile")]
+    assert conformal["delta"].notna().all() and conformal["relative_delta"].notna().all()
+    assert interval.loc[interval.calibration == "raw", "delta"].isna().all()
+    assert (interval.loc[interval.procedure == "validation", "n_test"] == 4000).all()
+    assert (interval.loc[interval.procedure == "validation", "n_calibration"] == 400).all()
+    assert {"dataset", "target", "repeat", "procedure", "draw", "method", "calibration", "coverage"} <= set(interval)
