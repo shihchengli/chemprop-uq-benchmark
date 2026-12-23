@@ -36,9 +36,10 @@ from uqbench import figures as figure_code
 from uqbench import store
 from uqbench.config import downloadable, load_config, partitioned, source_params, source_path
 from uqbench.metrics import ANALYSIS_CONFIG, FORMAT as METRICS_FORMAT
+from uqbench.procedures import DIFFERENCES_NAME, FIGURE_NAME as PROCEDURES_FIGURE, OUTPUTS as PROCEDURE_TABLES, missing_validation
 from uqbench.controlled_figures import CONTROLLED_FIGURES
 from uqbench.scenarios import SCHEME as CONTROLLED
-from uqbench.split import load_split_parameters, scheme_parameters
+from uqbench.split import DEFAULT_SCHEME, load_split_parameters, scheme_parameters
 
 ROOT = Path(workflow.basedir)
 CONFIG = load_config(ROOT)
@@ -342,3 +343,73 @@ rule controlled_metrics:
         "results/controlled/metrics_groups.csv",
     shell:
         "uqbench scenario-metrics"
+
+
+# The comparison of the calibration procedures (config/procedures.yaml,
+# src/uqbench/procedures.py) is made on the cluster scheme, for the datasets of
+# the benchmark forest plots, and only on request (`snakemake procedures`):
+# unlike the rest of the analysis it reads the predictions of the validation
+# molecules too, which a copy of the held-back predictions does not have.
+PROCEDURE_DATASETS = [dataset for _, dataset, _ in figure_code.forest_panels()]
+PROCEDURE_FILES = [
+    *[f"results/{DEFAULT_SCHEME}/calibration_procedures_{name}.csv" for name in PROCEDURE_TABLES],
+    *[f"data/reports/{DEFAULT_SCHEME}/calibration_procedures_{name}_summary.csv" for name in PROCEDURE_TABLES],
+    f"data/reports/{DEFAULT_SCHEME}/calibration_procedures_differences.csv",
+]
+PROCEDURE_FIGURES = expand(f"figures/{DEFAULT_SCHEME}/{{figure}}.{{format}}", figure=[PROCEDURES_FIGURE, DIFFERENCES_NAME], format=["pdf", "png", "svg", "csv"])
+
+
+def procedure_predictions(wildcards):
+    """The prediction files of the held-back and of the validation molecules of the datasets of the study. They are not made here."""
+    manifest = store.read_manifest(ROOT, DEFAULT_SCHEME)
+    absent = [dataset for dataset in PROCEDURE_DATASETS if dataset not in set(manifest["dataset"])]
+    if absent:
+        raise WorkflowError(f"{DEFAULT_SCHEME} {absent[0]} has no predictions in the manifest. {store.HOW_TO_GET}")
+    manifest = manifest[manifest["dataset"].isin(PROCEDURE_DATASETS)]
+    files = [str(store.model_file(DEFAULT_SCHEME, row.dataset, int(row.repeat), row.model)) for row in manifest.itertuples()]
+    missing = [path for path in files if not (ROOT / path).exists()]
+    if missing:
+        hint = f" Or predict them: `uqbench --scheme {DEFAULT_SCHEME} predict <dataset> --part validation`." if "/validation/" in missing[0] else ""
+        raise WorkflowError(f"{missing[0]} is not here. {store.HOW_TO_GET}{hint}")
+    folds = store.manifest_folds(ROOT, DEFAULT_SCHEME, PROCEDURE_DATASETS)
+    for dataset, repeat in missing_validation(ROOT, DEFAULT_SCHEME, folds):
+        raise WorkflowError(
+            f"{DEFAULT_SCHEME} {dataset} repeat {repeat} has no predictions of the validation molecules. "
+            f"Run `uqbench --scheme {DEFAULT_SCHEME} predict {dataset} --part validation`, then `uqbench --scheme {DEFAULT_SCHEME} manifests`."
+        )
+    return files
+
+
+rule procedures:
+    """The comparison of the calibration procedures and its figures."""
+    input:
+        PROCEDURE_FILES,
+        PROCEDURE_FIGURES,
+
+
+# The repeats are evaluated side by side, on the cores given to Snakemake.
+rule procedure_tables:
+    """Calibrate on held-back and on validation molecules, and compare the procedures on every repeat."""
+    input:
+        predictions=procedure_predictions,
+        manifest=f"data/reports/{DEFAULT_SCHEME}/prediction_manifest.csv",
+        analysis=ANALYSIS,
+        procedures="config/procedures.yaml",
+    output:
+        PROCEDURE_FILES,
+    threads: 8
+    shell:
+        "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 "
+        f"uqbench --scheme {DEFAULT_SCHEME} calibration-procedures --workers {{threads}}"
+
+
+rule procedure_figures:
+    """Draw the figures of the comparison of the calibration procedures from its tables."""
+    input:
+        f"results/{DEFAULT_SCHEME}/calibration_procedures_interval.csv",
+        analysis=ANALYSIS,
+        procedures="config/procedures.yaml",
+    output:
+        PROCEDURE_FIGURES,
+    shell:
+        f"uqbench --scheme {DEFAULT_SCHEME} calibration-procedures-figure"

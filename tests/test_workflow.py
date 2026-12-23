@@ -132,3 +132,29 @@ def test_the_controlled_experiments_are_analysed_only_on_request(copy):
     said = asked.stdout + asked.stderr  # the manifests are in a copy, the prediction files are not
     assert asked.returncode != 0 and "predictions/controlled/" in said and "is not here" in said and "uqbench results pull" in said
     assert "train" not in {line.split()[-1] for line in (asked.stdout + asked.stderr).splitlines() if line.startswith("rule ")}
+
+
+def with_empty_files(root: Path, scheme: str = "cluster", parts: bool = True) -> list[Path]:
+    """Create empty prediction files for what the manifest lists (the planning looks for the files, it does not read them)."""
+    paths = []
+    for row in store.read_manifest(root, scheme).itertuples():
+        if parts or not store.part_of(row.model):
+            path = root / store.model_file(scheme, row.dataset, int(row.repeat), row.model)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            paths.append(path)
+    return paths
+
+
+def test_the_calibration_procedures_are_planned_on_request_from_the_predictions_with_the_validation_ones(copy):
+    with_empty_files(copy)
+    assert planned(run(copy, "-n", "procedures").stdout) == {"procedure_tables": 1, "procedure_figures": 1, "procedures": 1}
+    assert "procedure_tables" not in planned(run(copy, "-n").stdout)  # the default target does not need the validation predictions
+
+
+def test_the_calibration_procedures_stop_and_say_how_to_get_what_is_missing(copy):
+    result = run(copy, "-n", "procedures")  # no prediction files at all
+    assert result.returncode != 0 and "uqbench results pull" in result.stdout + result.stderr and planned(result.stdout) == {}
+    with_empty_files(copy, parts=False)  # the held-back predictions only, as in a copy that predates the validation ones
+    result = run(copy, "-n", "procedures")
+    assert result.returncode != 0 and "--part validation" in result.stdout + result.stderr and planned(result.stdout) == {}

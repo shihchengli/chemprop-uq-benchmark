@@ -606,6 +606,7 @@ method, are left out of the mean, and reported.
 uv run uqbench --scheme cluster predict qm9_dipole enamine ld50 qm7 lipo hlm rlm ppbr mdr1_mdck_er solubility clearance delaney freesolv hppb rppb --part validation   # once; needs the trained models and a GPU
 uv run uqbench --scheme cluster calibration-procedures          # the tables, from the predictions
 uv run uqbench --scheme cluster calibration-procedures-figure   # the two figures
+uv run snakemake procedures --cores 8                          # both steps, on request (not part of the default target)
 ```
 
 `calibration-procedures` compares three ways of choosing the calibration molecules, on the 15 datasets of the benchmark
@@ -627,8 +628,15 @@ the draws of a repeat averaged first; `n_infinite_delta` counts the infinite shi
 `calibration_procedures_differences.csv`: `validation - exchangeable` and `validation - shift`, paired by repeat, with
 the 95% interval (Student's t). The first figure shows, for CQR and CMVE at the level of one standard deviation, the
 coverage minus its nominal level and the shift over the raw width, under the three procedures. The second is a forest
-plot of the differences in coverage, paired by repeat: `shift - exchangeable` on the left and `validation - shift` on
-the right, with the difference of each repeat as a small dot.
+plot of the differences in coverage, paired by repeat, with one panel per level (68.27%, 90% and 95% nominal coverage;
+`figure_alphas` in `config/procedures.yaml`): `shift - exchangeable` (orange for CQR, green for CMVE) and
+`validation - exchangeable` (blue, purple) for each dataset, with the 95% interval. Only the 12 datasets that have all three
+levels are drawn (FreeSolv, hPPB and rPPB lack some), so that the rows `Mean` of the panels average the same datasets;
+in the row `Mean`, the coloured numbers count the datasets with a negative (left of the zero line) and a positive
+difference (right).
+
+`uv run snakemake procedures` runs both steps, on request and not as part of the default target: it needs the
+predictions of the validation molecules too, and stops with the command that makes them if they are missing.
 
 ## Dataset table of the manuscript
 
