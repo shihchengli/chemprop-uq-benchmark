@@ -79,7 +79,7 @@ repeat that lacks a model of the configuration, so `snakemake` succeeds again
 once every repeat in the manifest has the new model.
 
 **Share the records.** `uv run uqbench results pack <directory>` writes
-`predictions-<scheme>.tar.gz` for each scheme (about 320 MB each), and
+`predictions-<scheme>.tar.gz` for each scheme (about 340 MB each), and
 `models-<scheme>.tar.gz` with `--models` (about 1.5 GB each), after checking
 every file against the manifests. The bundles hold no name or date of the
 machine: the same files give the same bundles. `results pull <location>` takes a directory or a web address

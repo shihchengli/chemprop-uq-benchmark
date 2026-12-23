@@ -1,0 +1,3 @@
+# Where `uqbench results pull` takes the bundles of prediction files and models from
+# (a directory or a web address that holds predictions-<scheme>.tar.gz and models-<scheme>.tar.gz).
+location: https://zenodo.org/records/25549509/files
