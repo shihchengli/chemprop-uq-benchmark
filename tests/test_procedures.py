@@ -256,8 +256,10 @@ def test_the_command_line_draws_the_figure(tmp_path, monkeypatch, capsys):
     from uqbench import cli, procedures
 
     monkeypatch.setattr(procedures, "procedures_figure", lambda root, scheme: [tmp_path / f"{scheme}.pdf"])
+    monkeypatch.setattr(procedures, "differences_figure", lambda root, scheme: [tmp_path / f"{scheme}_differences.pdf"])
     cli.main(["--root", str(tmp_path), "--scheme", "cluster", "calibration-procedures-figure"])
-    assert str(tmp_path / "cluster.pdf") in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert str(tmp_path / "cluster.pdf") in output and str(tmp_path / "cluster_differences.pdf") in output
 
 
 def test_a_zero_raw_width_gives_an_infinite_relative_shift_instead_of_stopping_the_study():
@@ -307,3 +309,29 @@ def test_running_some_datasets_keeps_the_rows_of_the_others(tmp_path, monkeypatc
     interval = pd.read_csv(root / FILES[1])
     assert set(interval["dataset"]) == {"example", "other"} and (interval["dataset"] == "other").sum() == (interval["dataset"] == "example").sum()
     assert set(pd.read_csv(root / FILES[3])["dataset"]) == {"example", "other"}
+
+
+def test_the_differences_of_the_figure_are_paired_by_repeat_with_the_t_interval():
+    from uqbench.procedures import difference_values
+
+    values = difference_values(figure_table(), 0.3173)
+    row = values[(values.dataset == "a") & (values.method == "CQR") & (values.comparison == "validation - shift")].iloc[0]
+    differences = np.array([-0.02 * repeat for repeat in range(5)])
+    assert row["mean"] == pytest.approx(differences.mean())
+    assert row["half_width"] == pytest.approx(scipy.stats.t.ppf(0.975, 4) * differences.std(ddof=1) / np.sqrt(5))
+    assert row["n_repeats"] == 5
+    flat = values[(values.dataset == "b") & (values.method == "CMVE") & (values.comparison == "shift - exchangeable")].iloc[0]
+    assert flat["mean"] == pytest.approx(0.0, abs=1e-12) and flat["half_width"] == pytest.approx(0.0, abs=1e-12)
+    mean = values[(values.dataset == "Mean") & (values.method == "CQR") & (values.comparison == "validation - shift")].iloc[0]
+    assert mean["mean"] == pytest.approx(differences.mean() / 2)  # the other dataset does not differ
+    assert set(values["comparison"]) == {"shift - exchangeable", "validation - shift"}
+
+
+def test_the_figure_of_the_differences_is_drawn_from_the_files_of_the_command(tmp_path, monkeypatch):
+    from uqbench.procedures import calibration_procedures, differences_figure
+
+    root = repository(tmp_path, monkeypatch)
+    assert calibration_procedures(root, ["example"], workers=1)
+    files = differences_figure(root, "cluster")
+    assert [file.name for file in files] == [f"calibration_procedure_differences.{suffix}" for suffix in ("pdf", "png", "svg", "csv")]
+    assert all(file.exists() for file in files) and set(pd.read_csv(files[3])["dataset"]) == {"example", "Mean"}

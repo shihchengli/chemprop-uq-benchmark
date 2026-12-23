@@ -214,9 +214,9 @@ def main(argv: list[str] | None = None) -> None:
 
         sys.exit(0 if scenario_metrics(args.root) else 1)
     elif args.command == "calibration-procedures-figure":
-        from .procedures import procedures_figure
+        from .procedures import differences_figure, procedures_figure
 
-        for path in procedures_figure(args.root, args.scheme):
+        for path in [*procedures_figure(args.root, args.scheme), *differences_figure(args.root, args.scheme)]:
             print(path)
     elif args.command == "calibration-procedures":
         from .procedures import calibration_procedures

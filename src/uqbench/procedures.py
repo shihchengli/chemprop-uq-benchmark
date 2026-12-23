@@ -372,3 +372,94 @@ def procedures_figure(root: Path, scheme: str = DEFAULT_SCHEME) -> list[Path]:
         text.set_ylim(summary + 0.6, -0.6)
         fig.legend(*axes[0].get_legend_handles_labels(), loc="outside upper center", ncols=3, columnspacing=1.0, handletextpad=0.3)
         return save(fig, root, FIGURE_NAME, numbers, scheme)
+
+
+COMPARISONS = (("shift", "exchangeable"), ("validation", "shift"))  # (minuend, subtrahend), left and right panel of the figure
+DIFFERENCES_NAME = "calibration_procedure_differences"
+
+
+def repeat_differences(interval: pd.DataFrame, sigma_alpha: float) -> pd.DataFrame:
+    """Return the difference in coverage between the procedures of each comparison, per dataset, method and repeat.
+
+    CQR and CMVE at the level of one standard deviation; the targets and draws of a repeat are averaged first. The
+    rows of ``Mean`` average the datasets in each repeat.
+    """
+    chosen = interval[(interval["calibration"] == "conformal") & interval["method"].isin(METHOD_LABELS) & np.isclose(interval["alpha"], sigma_alpha)]
+    coverage = chosen.assign(method=chosen["method"].map(METHOD_LABELS)).groupby(["dataset", "method", "repeat", "procedure"], sort=False)["coverage"].mean().unstack("procedure")
+    rows = [(minuend + " - " + subtrahend, (coverage[minuend] - coverage[subtrahend]).dropna().rename("difference").reset_index()) for minuend, subtrahend in COMPARISONS]
+    per_repeat = pd.concat([table.assign(comparison=name) for name, table in rows], ignore_index=True)
+    average = per_repeat.groupby(["comparison", "method", "repeat"], sort=False)["difference"].mean().reset_index().assign(dataset="Mean")
+    return pd.concat([per_repeat, average], ignore_index=True)[["dataset", "method", "comparison", "repeat", "difference"]]
+
+
+def difference_values(interval: pd.DataFrame, sigma_alpha: float) -> pd.DataFrame:
+    """Return the numbers of the figure of the differences: mean over the repeats and half-width of its 95% interval
+    (Student's t, n - 1), per dataset, method and comparison."""
+    from scipy.stats import t
+
+    rows = []
+    for (dataset, method, comparison), group in repeat_differences(interval, sigma_alpha).groupby(["dataset", "method", "comparison"], sort=False):
+        n = len(group)
+        half = t.ppf((1 + CONFIDENCE) / 2, n - 1) * group["difference"].std(ddof=1) / math.sqrt(n) if n > 1 else math.nan
+        rows.append({"comparison": comparison, "dataset": dataset, "method": method, "mean": float(group["difference"].mean()), "half_width": float(half), "n_repeats": n})
+    return pd.DataFrame(rows)
+
+
+def differences_figure(root: Path, scheme: str = DEFAULT_SCHEME) -> list[Path]:
+    """Draw the forest plot of the differences between the procedures from the files of ``calibration_procedures``.
+
+    Left, shift minus exchangeable; right, validation minus shift; both in coverage at the level of one standard
+    deviation. Return the files (PDF, PNG, SVG, CSV).
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from .figures import FOREST_COLORS, FOREST_STYLE, forest_panels, save
+
+    sigma_alpha = load_analysis(root)["sigma_alpha"]
+    interval = pd.read_csv(root / results_dir(scheme) / "calibration_procedures_interval.csv")
+    numbers, repeats = difference_values(interval, sigma_alpha), repeat_differences(interval, sigma_alpha)
+    titles = {dataset: title for title, dataset, _ in forest_panels()}
+    order = [dataset for _, dataset, _ in forest_panels() if dataset in set(numbers["dataset"])]
+    order += sorted(set(numbers["dataset"]) - set(order) - {"Mean"})
+    summary = len(order) + 0.7
+    heights = np.append(np.arange(len(order), dtype=float), summary)
+    offsets = {"CQR": -0.17, "CMVE": 0.17}
+    colors = {"CQR": FOREST_COLORS["QR"], "CMVE": FOREST_COLORS["MVE"]}
+    left, top = 0.03, 1.006
+    with plt.rc_context():  # the style ends with the figure
+        matplotlib.rcdefaults()
+        plt.rcParams.update(FOREST_STYLE)
+        fig = plt.figure(figsize=(7.0, 0.32 * (len(order) + 1) + 1.0))
+        grid = fig.add_gridspec(1, 3, width_ratios=(0.85, 2, 2))
+        text = fig.add_subplot(grid[0])
+        axes = [fig.add_subplot(grid[1 + position], sharey=text) for position in range(2)]
+        axes[1].sharex(axes[0])  # one scale, so that the two comparisons can be compared by eye
+        text.set_axis_off()
+        text.set_xlim(0, 1)
+        for position, dataset in enumerate(order):
+            text.text(left, position, titles.get(dataset, dataset), va="center", ha="left")
+        text.text(left, top, "Dataset", transform=text.transAxes, va="bottom", ha="left", fontweight="bold")
+        text.text(left, summary, "Mean", va="center", ha="left", fontstyle="italic")
+        position_of = dict(zip([*order, "Mean"], heights))
+        for letter, ax, (minuend, subtrahend) in zip("ab", axes, COMPARISONS):
+            comparison = f"{minuend} - {subtrahend}"
+            ax.axvline(0.0, color="0.45", linewidth=0.8, zorder=1)
+            for method in METHOD_LABELS.values():
+                dots = repeats[(repeats["comparison"] == comparison) & (repeats["method"] == method)]
+                ax.plot(dots["difference"], dots["dataset"].map(position_of) + offsets[method], ".", color=colors[method], alpha=0.6, markersize=3, markeredgewidth=0, zorder=2)
+                part = numbers[(numbers["comparison"] == comparison) & (numbers["method"] == method)].set_index("dataset").reindex([*order, "Mean"])
+                ax.errorbar(part["mean"], heights + offsets[method], xerr=part["half_width"], fmt="o", color=colors[method], capsize=0, markersize=3, linewidth=1.0, label=method, zorder=3)
+            ax.text(0.0, top, f"({letter}) {minuend.capitalize()} minus {subtrahend}", transform=ax.transAxes, va="bottom", ha="left", fontweight="bold")
+            ax.set_xlabel("Difference in coverage")
+            ax.tick_params(axis="y", left=False, labelleft=False)
+            ax.spines["left"].set_visible(False)
+        for ax in (text, *axes):
+            for position in heights[:-1:2]:
+                ax.axhspan(position - 0.5, position + 0.5, color="0.95", linewidth=0, zorder=0)
+            ax.axhline(len(order) - 0.4, color="0.45", linewidth=0.8)
+        text.set_ylim(summary + 0.6, -0.6)
+        fig.legend(*axes[0].get_legend_handles_labels(), loc="outside upper center", ncols=2, handletextpad=0.3)
+        return save(fig, root, DIFFERENCES_NAME, numbers, scheme)

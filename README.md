@@ -605,7 +605,7 @@ method, are left out of the mean, and reported.
 ```bash
 uv run uqbench --scheme cluster predict qm9_dipole enamine ld50 qm7 lipo hlm rlm ppbr mdr1_mdck_er solubility clearance delaney freesolv hppb rppb --part validation   # once; needs the trained models and a GPU
 uv run uqbench --scheme cluster calibration-procedures          # the tables, from the predictions
-uv run uqbench --scheme cluster calibration-procedures-figure   # the figure
+uv run uqbench --scheme cluster calibration-procedures-figure   # the two figures
 ```
 
 `calibration-procedures` compares three ways of choosing the calibration molecules, on the 15 datasets of the benchmark
@@ -625,8 +625,10 @@ units of the target (infinite when the calibration set is too small for the leve
 the median raw width), and in `data/reports/<scheme>/` the summaries (mean and sample standard deviation over repeats,
 the draws of a repeat averaged first; `n_infinite_delta` counts the infinite shifts left out of the means) and
 `calibration_procedures_differences.csv`: `validation - exchangeable` and `validation - shift`, paired by repeat, with
-the 95% interval (Student's t). The figure shows, for CQR and CMVE at the level of one standard deviation, the coverage
-minus its nominal level and the shift over the raw width.
+the 95% interval (Student's t). The first figure shows, for CQR and CMVE at the level of one standard deviation, the
+coverage minus its nominal level and the shift over the raw width, under the three procedures. The second is a forest
+plot of the differences in coverage, paired by repeat: `shift - exchangeable` on the left and `validation - shift` on
+the right, with the difference of each repeat as a small dot.
 
 ## Dataset table of the manuscript
 
