@@ -600,6 +600,32 @@ parameter alpha is 1) has an unbounded mean and is written as infinity; molecule
 negative or undefined (an interval that shrank to nothing or crossed), and all such molecules of a conformalized
 method, are left out of the mean, and reported.
 
+## Calibration procedures
+
+```bash
+uv run uqbench --scheme cluster predict qm9_dipole enamine ld50 qm7 lipo hlm rlm ppbr mdr1_mdck_er solubility clearance delaney freesolv hppb rppb --part validation   # once; needs the trained models and a GPU
+uv run uqbench --scheme cluster calibration-procedures          # the tables, from the predictions
+uv run uqbench --scheme cluster calibration-procedures-figure   # the figure
+```
+
+`calibration-procedures` compares three ways of choosing the calibration molecules, on the 15 datasets of the benchmark
+(no GPU). **exchangeable**: the two held-back subsets are pooled and divided at random into halves, twice per repeat
+(`redraws` in `config/procedures.yaml`; draw 0 is the draw of the benchmark). **shift**: one held-back subset calibrates
+and the other tests, and then the reverse. **validation**: the molecules that selected the epoch of the models
+calibrate, and all the held-back molecules test. Under the cluster split the validation and held-back subsets hold
+different clusters, so `shift` is the control for `validation`: the difference between them is the effect of having
+selected the models on the calibration molecules. The `exchangeable` draw 0 and the `shift` rows are those of
+`results/<scheme>/metrics_*.csv`, as the draws and the measures are the same functions.
+
+It writes `results/<scheme>/calibration_procedures_sigma.csv` and `..._interval.csv` (one row per repeat, procedure,
+draw, method and calibration, with the measures of stage 5; the intervals also have `delta`, the conformal shift in the
+units of the target (infinite when the calibration set is too small for the level), and `relative_delta`, the shift over
+the median raw width), and in `data/reports/<scheme>/` the summaries (mean and sample standard deviation over repeats,
+the draws of a repeat averaged first; `n_infinite_delta` counts the infinite shifts left out of the means) and
+`calibration_procedures_differences.csv`: `validation - exchangeable` and `validation - shift`, paired by repeat, with
+the 95% interval (Student's t). The figure shows, for CQR and CMVE at the level of one standard deviation, the coverage
+minus its nominal level and the shift over the raw width.
+
 ## Dataset table of the manuscript
 
 ```bash
