@@ -381,7 +381,7 @@ def procedures_figure(root: Path, scheme: str = DEFAULT_SCHEME) -> list[Path]:
         return save(fig, root, FIGURE_NAME, numbers, scheme)
 
 
-COMPARISONS = (("shift", "exchangeable"), ("validation", "shift"))  # (minuend, subtrahend), left and right panel of the figure
+COMPARISONS = (("shift", "exchangeable"), ("validation", "exchangeable"))  # (minuend, subtrahend): the procedures against the exchangeable one
 DIFFERENCES_NAME = "calibration_procedure_differences"
 
 
@@ -412,54 +412,88 @@ def difference_values(interval: pd.DataFrame, sigma_alpha: float) -> pd.DataFram
     return pd.DataFrame(rows)
 
 
+def level_differences(interval: pd.DataFrame, alphas: list[float]) -> pd.DataFrame:
+    """Return :func:`difference_values` at every level of ``alphas``, for the datasets that have all of them.
+
+    The datasets that lack a level (the datasets trained for fewer quantile levels) are left out of every level, so that
+    the rows ``Mean`` of the levels average the same datasets. The rows ``Mean`` also count the datasets whose mean
+    difference is negative and positive (``negative``, ``positive``). ``level`` is the alpha of the level.
+    """
+    conformal = interval[(interval["calibration"] == "conformal") & interval["method"].isin(METHOD_LABELS)]
+    have = [set(conformal.loc[np.isclose(conformal["alpha"], alpha), "dataset"]) for alpha in alphas]
+    datasets = set.intersection(*have)
+    if not datasets:
+        raise ValueError(f"no dataset has every level {alphas}")
+    kept = interval[interval["dataset"].isin(datasets)]
+    tables = []
+    for alpha in alphas:
+        values = difference_values(kept, alpha).assign(level=alpha)
+        single = values[values["dataset"] != "Mean"]
+        signs = single.groupby(["comparison", "method"])["mean"].agg(negative=lambda x: int((x < 0).sum()), positive=lambda x: int((x > 0).sum()))
+        tables.append(values.join(signs, on=["comparison", "method"]).assign(**{
+            "negative": lambda t: t["negative"].where(t["dataset"] == "Mean"), "positive": lambda t: t["positive"].where(t["dataset"] == "Mean")}))
+    return pd.concat(tables, ignore_index=True)[["level", "comparison", "dataset", "method", "mean", "half_width", "n_repeats", "negative", "positive"]]
+
+
+# The colors of the series: those of CQR and CMVE in the forest plots for the shift procedure, and two more (Okabe-Ito blue and
+# reddish purple) for the validation procedure, which pass the color-vision checks with them.
+SERIES_COLORS = {("shift - exchangeable", "CQR"): "QR", ("shift - exchangeable", "CMVE"): "MVE", ("validation - exchangeable", "CQR"): "#0072B2", ("validation - exchangeable", "CMVE"): "#CC79A7"}
+
+
 def differences_figure(root: Path, scheme: str = DEFAULT_SCHEME) -> list[Path]:
     """Draw the forest plot of the differences between the procedures from the files of ``calibration_procedures``.
 
-    Left, shift minus exchangeable; right, validation minus shift; both in coverage at the level of one standard
-    deviation. Return the files (PDF, PNG, SVG, CSV).
+    One panel per level (the level of one standard deviation and ``figure_alphas`` of ``config/procedures.yaml``), the
+    datasets that have every level as rows, and for CQR and CMVE the difference in coverage ``shift - exchangeable``
+    (orange, green) and ``validation - exchangeable`` (blue, purple), with the 95% interval over the repeats. In the row ``Mean``
+    the numbers of datasets with a negative (left of the zero line) and a positive difference (right) stand at the
+    height of their marker. Return the files (PDF, PNG, SVG, CSV).
     """
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
 
     from .figures import FOREST_COLORS, FOREST_STYLE, forest_panels, save
 
-    sigma_alpha = load_analysis(root)["sigma_alpha"]
-    interval = pd.read_csv(root / results_dir(scheme) / "calibration_procedures_interval.csv")
-    numbers, repeats = difference_values(interval, sigma_alpha), repeat_differences(interval, sigma_alpha)
+    alphas = [load_analysis(root)["sigma_alpha"], *load_procedures(root)["figure_alphas"]]
+    numbers = level_differences(pd.read_csv(root / results_dir(scheme) / "calibration_procedures_interval.csv"), alphas)
+    colors = {key: FOREST_COLORS.get(color, color) for key, color in SERIES_COLORS.items()}
     titles = {dataset: title for title, dataset, _ in forest_panels()}
-    order = [dataset for _, dataset, _ in forest_panels() if dataset in set(numbers["dataset"])]
-    order += sorted(set(numbers["dataset"]) - set(order) - {"Mean"})
-    summary = len(order) + 0.7
+    present = set(numbers["dataset"]) - {"Mean"}
+    order = [dataset for _, dataset, _ in forest_panels() if dataset in present] + sorted(present - set(titles))
+    summary = len(order) + 0.95
     heights = np.append(np.arange(len(order), dtype=float), summary)
-    offsets = {"CQR": -0.17, "CMVE": 0.17}
-    colors = {"CQR": FOREST_COLORS["QR"], "CMVE": FOREST_COLORS["MVE"]}
-    left, top = 0.03, 1.006
+    offsets = dict(zip(colors, np.linspace(-0.33, 0.33, len(colors))))
+    mean_offsets = dict(zip(colors, np.linspace(-0.63, 0.63, len(colors))))  # the numbers of the row Mean need more room
+    visible = numbers[numbers["dataset"] != "Mean"]
+    limit = 1.08 * float((visible["mean"].abs() + visible["half_width"].fillna(0)).max())
     with plt.rc_context():  # the style ends with the figure
         matplotlib.rcdefaults()
         plt.rcParams.update(FOREST_STYLE)
-        fig = plt.figure(figsize=(7.0, 0.32 * (len(order) + 1) + 1.0))
-        grid = fig.add_gridspec(1, 3, width_ratios=(0.85, 2, 2))
+        plt.rcParams["figure.constrained_layout.use"] = False  # the layout is explicit; a later save would re-lay it out
+        fig = plt.figure(figsize=(7.5, 0.36 * (len(order) + 1.8) + 0.7), layout="none")
+        grid = fig.add_gridspec(1, 1 + len(alphas), width_ratios=(0.7, *[1.6] * len(alphas)), wspace=0.06, left=0.02, right=0.99, top=0.915, bottom=0.075)
         text = fig.add_subplot(grid[0])
-        axes = [fig.add_subplot(grid[1 + position], sharey=text) for position in range(2)]
-        axes[1].sharex(axes[0])  # one scale, so that the two comparisons can be compared by eye
+        axes = [fig.add_subplot(grid[1 + position], sharey=text, sharex=None if position == 0 else None) for position in range(len(alphas))]
+        for ax in axes[1:]:
+            ax.sharex(axes[0])
         text.set_axis_off()
         text.set_xlim(0, 1)
         for position, dataset in enumerate(order):
-            text.text(left, position, titles.get(dataset, dataset), va="center", ha="left")
-        text.text(left, top, "Dataset", transform=text.transAxes, va="bottom", ha="left", fontweight="bold")
-        text.text(left, summary, "Mean", va="center", ha="left", fontstyle="italic")
-        position_of = dict(zip([*order, "Mean"], heights))
-        for letter, ax, (minuend, subtrahend) in zip("ab", axes, COMPARISONS):
-            comparison = f"{minuend} - {subtrahend}"
+            text.text(0.03, position, titles.get(dataset, dataset), va="center", ha="left")
+        text.text(0.03, summary, "Mean", va="center", ha="left", fontstyle="italic")
+        for ax, alpha in zip(axes, alphas):
             ax.axvline(0.0, color="0.45", linewidth=0.8, zorder=1)
-            for method in METHOD_LABELS.values():
-                dots = repeats[(repeats["comparison"] == comparison) & (repeats["method"] == method)]
-                ax.plot(dots["difference"], dots["dataset"].map(position_of) + offsets[method], ".", color=colors[method], alpha=0.6, markersize=3, markeredgewidth=0, zorder=2)
-                part = numbers[(numbers["comparison"] == comparison) & (numbers["method"] == method)].set_index("dataset").reindex([*order, "Mean"])
-                ax.errorbar(part["mean"], heights + offsets[method], xerr=part["half_width"], fmt="o", color=colors[method], capsize=0, markersize=3, linewidth=1.0, label=method, zorder=3)
-            ax.text(0.0, top, f"({letter}) {minuend.capitalize()} minus {subtrahend}", transform=ax.transAxes, va="bottom", ha="left", fontweight="bold")
+            for (comparison, method), color in colors.items():
+                part = numbers[(numbers["level"] == alpha) & (numbers["comparison"] == comparison) & (numbers["method"] == method)].set_index("dataset")
+                part = part.reindex([*order, "Mean"])
+                ax.errorbar(part["mean"], heights + np.append(np.full(len(order), offsets[(comparison, method)]), mean_offsets[(comparison, method)]), xerr=part["half_width"], fmt="o", color=color, capsize=0, markersize=2.6, linewidth=0.9, zorder=3)
+                for sign, key in ((-0.72, "negative"), (0.72, "positive")):
+                    ax.text(sign * limit, summary + mean_offsets[(comparison, method)], f"{part.loc['Mean', key]:.0f}", ha="center", va="center", fontsize=8, fontweight="bold", color=color)
+            ax.set_title(f"{100 * (1 - alpha):.2f}".rstrip("0").rstrip(".") + "% nominal", loc="left", fontweight="bold", fontsize=7.5)
+            ax.set_xlim(-limit, limit)
             ax.set_xlabel("Difference in coverage")
             ax.tick_params(axis="y", left=False, labelleft=False)
             ax.spines["left"].set_visible(False)
@@ -467,6 +501,8 @@ def differences_figure(root: Path, scheme: str = DEFAULT_SCHEME) -> list[Path]:
             for position in heights[:-1:2]:
                 ax.axhspan(position - 0.5, position + 0.5, color="0.95", linewidth=0, zorder=0)
             ax.axhline(len(order) - 0.4, color="0.45", linewidth=0.8)
-        text.set_ylim(summary + 0.6, -0.6)
-        fig.legend(*axes[0].get_legend_handles_labels(), loc="outside upper center", ncols=2, handletextpad=0.3)
+        text.set_ylim(summary + 1.0, -0.7)
+        # The legend names the procedure and the method; the baseline of each difference is explained in the caption.
+        handles = [Line2D([], [], marker="o", linestyle="-", color=color, markersize=3.5, linewidth=1.0, label=f"{comparison.split(' - ')[0].capitalize()}, {method}") for (comparison, method), color in colors.items()]
+        fig.legend(handles=handles, loc="upper center", ncols=len(handles), handletextpad=0.3, columnspacing=1.0, bbox_to_anchor=(0.5, 1.0), frameon=False)
         return save(fig, root, DIFFERENCES_NAME, numbers, scheme)

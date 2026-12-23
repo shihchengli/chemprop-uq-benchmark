@@ -144,7 +144,7 @@ def repository(tmp_path, monkeypatch, validated=(0, 1), repeats=(0, 1)):
 
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "analysis.yaml").write_text(yaml.safe_dump({"redraws": 1, "sigma_alpha": 0.3173, "ence_bins": 50}))
-    (tmp_path / "config" / "procedures.yaml").write_text(yaml.safe_dump({"redraws": 2}))
+    (tmp_path / "config" / "procedures.yaml").write_text(yaml.safe_dump({"redraws": 2, "figure_alphas": [0.1]}))
     keys, entries = ["id", "subset", "target", "y"], []
     for repeat in repeats:
         for part, table in (("", predictions(n=400, seed=repeat).assign(target="y_name")),
@@ -325,16 +325,58 @@ def test_the_differences_of_the_figure_are_paired_by_repeat_with_the_t_interval(
     from uqbench.procedures import difference_values
 
     values = difference_values(figure_table(), 0.3173)
-    row = values[(values.dataset == "a") & (values.method == "CQR") & (values.comparison == "validation - shift")].iloc[0]
+    row = values[(values.dataset == "a") & (values.method == "CQR") & (values.comparison == "validation - exchangeable")].iloc[0]
     differences = np.array([-0.02 * repeat for repeat in range(5)])
     assert row["mean"] == pytest.approx(differences.mean())
     assert row["half_width"] == pytest.approx(scipy.stats.t.ppf(0.975, 4) * differences.std(ddof=1) / np.sqrt(5))
     assert row["n_repeats"] == 5
     flat = values[(values.dataset == "b") & (values.method == "CMVE") & (values.comparison == "shift - exchangeable")].iloc[0]
     assert flat["mean"] == pytest.approx(0.0, abs=1e-12) and flat["half_width"] == pytest.approx(0.0, abs=1e-12)
-    mean = values[(values.dataset == "Mean") & (values.method == "CQR") & (values.comparison == "validation - shift")].iloc[0]
+    mean = values[(values.dataset == "Mean") & (values.method == "CQR") & (values.comparison == "validation - exchangeable")].iloc[0]
     assert mean["mean"] == pytest.approx(differences.mean() / 2)  # the other dataset does not differ
-    assert set(values["comparison"]) == {"shift - exchangeable", "validation - shift"}
+    assert set(values["comparison"]) == {"shift - exchangeable", "validation - exchangeable"}
+
+
+def levelled_table():
+    """Conformal coverage of CQR and CMVE at two levels in datasets a and c, and at one level only in dataset b."""
+    rows = []
+    for dataset, levels, sign in (("a", (0.3173, 0.1), -1), ("b", (0.3173,), -1), ("c", (0.3173, 0.1), +1)):
+        for alpha in levels:
+            for method, drift in (("quantile", 0.01), ("mve", -0.01)):
+                for procedure in PROCEDURES:
+                    for repeat in range(5):
+                        offset = {"exchangeable": 0.0, "shift": drift, "validation": drift + sign * 0.02 * (1 + repeat)}[procedure]
+                        rows.append({"dataset": dataset, "target": "t", "repeat": repeat, "procedure": procedure, "draw": 0, "method": method,
+                                     "calibration": "conformal", "alpha": alpha, "coverage": 1 - alpha + offset})  # fmt: skip
+    return pd.DataFrame(rows)
+
+
+def test_the_levels_of_the_figure_use_only_the_datasets_that_have_every_level():
+    from uqbench.procedures import level_differences
+
+    values = level_differences(levelled_table(), [0.3173, 0.1])
+    assert set(values["dataset"]) == {"a", "c", "Mean"} and set(values["level"]) == {0.3173, 0.1}
+    assert set(values["comparison"]) == {"shift - exchangeable", "validation - exchangeable"} and set(values["method"]) == {"CQR", "CMVE"}
+    mean = values[(values.dataset == "Mean") & (values.level == 0.1) & (values.method == "CQR") & (values.comparison == "validation - exchangeable")].iloc[0]
+    assert mean["mean"] == pytest.approx(0.01) and mean["n_repeats"] == 5  # the datasets a and c cancel except for the 0.01 of CQR under shift
+
+
+def test_the_mean_rows_count_the_datasets_with_a_negative_and_a_positive_difference():
+    from uqbench.procedures import level_differences
+
+    values = level_differences(levelled_table(), [0.3173, 0.1])
+    mean = values[values.dataset == "Mean"].set_index(["level", "method", "comparison"])
+    assert mean.loc[(0.3173, "CQR", "validation - exchangeable"), ["negative", "positive"]].tolist() == [1, 1]   # a below zero, c above
+    assert mean.loc[(0.3173, "CQR", "shift - exchangeable"), ["negative", "positive"]].tolist() == [0, 2]  # +0.01 in both
+    assert mean.loc[(0.3173, "CMVE", "shift - exchangeable"), ["negative", "positive"]].tolist() == [2, 0]  # -0.01 in both
+    assert values[values.dataset != "Mean"]["negative"].isna().all()
+
+
+def test_a_level_that_no_dataset_has_is_refused():
+    from uqbench.procedures import level_differences
+
+    with pytest.raises(ValueError, match="every level"):
+        level_differences(levelled_table(), [0.3173, 0.01])
 
 
 def test_the_figure_of_the_differences_is_drawn_from_the_files_of_the_command(tmp_path, monkeypatch):
@@ -344,4 +386,45 @@ def test_the_figure_of_the_differences_is_drawn_from_the_files_of_the_command(tm
     assert calibration_procedures(root, ["example"], workers=1)
     files = differences_figure(root, "cluster")
     assert [file.name for file in files] == [f"calibration_procedure_differences.{suffix}" for suffix in ("pdf", "png", "svg", "csv")]
-    assert all(file.exists() for file in files) and set(pd.read_csv(files[3])["dataset"]) == {"example", "Mean"}
+    assert all(file.exists() for file in files)
+    numbers = pd.read_csv(files[3])
+    assert set(numbers["dataset"]) == {"example", "Mean"} and set(numbers["level"].round(4)) == {0.3173, 0.1}
+
+
+def test_the_figure_of_the_differences_keeps_its_explicit_layout_through_every_save(tmp_path, monkeypatch):
+    """No layout engine takes over after the PDF is written (the style asks for a constrained layout that would move the axes)."""
+    import io
+
+    from uqbench import figures
+    from uqbench.procedures import calibration_procedures, differences_figure
+
+    root = repository(tmp_path, monkeypatch)
+    assert calibration_procedures(root, ["example"], workers=1)
+    engines, save = [], figures.save
+
+    def save_twice(fig, *arguments):
+        fig.savefig(io.BytesIO(), format="pdf")
+        engines.append(fig.get_layout_engine())
+        return save(fig, *arguments)
+
+    monkeypatch.setattr(figures, "save", save_twice)
+    differences_figure(root, "cluster")
+    assert engines == [None]
+
+
+def test_the_legend_of_the_differences_names_the_procedure_and_the_method_only(tmp_path, monkeypatch):
+    """The baseline of each difference is explained in the caption, not in the legend."""
+    from uqbench import figures
+    from uqbench.procedures import calibration_procedures, differences_figure
+
+    root = repository(tmp_path, monkeypatch)
+    assert calibration_procedures(root, ["example"], workers=1)
+    labels, save = [], figures.save
+
+    def capture(fig, *arguments):
+        labels.extend(text.get_text() for text in fig.legends[0].get_texts())
+        return save(fig, *arguments)
+
+    monkeypatch.setattr(figures, "save", capture)
+    differences_figure(root, "cluster")
+    assert labels == ["Shift, CQR", "Shift, CMVE", "Validation, CQR", "Validation, CMVE"]

@@ -6,3 +6,9 @@
 # procedure as many draws as the shift procedure has (each held-back subset
 # calibrates once). Draw 0 is the draw of the benchmark.
 redraws: 2
+
+# The levels of the forest plot of the differences between the procedures, besides
+# the level of one standard deviation (`sigma_alpha` in config/analysis.yaml):
+# the miscoverage alpha of each (0.1 is 90% nominal coverage). Only the datasets
+# that have every level are drawn, so that the rows `Mean` average the same ones.
+figure_alphas: [0.1, 0.05]
