@@ -122,3 +122,86 @@ def test_a_single_repeat_has_no_interval_for_the_difference():
     differences = paired_differences(pd.DataFrame(), table)
     row = differences[(differences.reference == "exchangeable") & (differences.measure == "coverage")].iloc[0]
     assert row["n_repeats"] == 1 and np.isnan(row["difference_half_width"])
+
+
+def repository(tmp_path, monkeypatch, validated=(0, 1), repeats=(0, 1)):
+    """A repository with predictions of a dataset `example`: held-back molecules in every repeat, validation molecules in some."""
+    from types import SimpleNamespace
+
+    import yaml
+
+    from uqbench import metrics, procedures, store
+
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "analysis.yaml").write_text(yaml.safe_dump({"redraws": 1, "sigma_alpha": 0.3173, "ence_bins": 50}))
+    (tmp_path / "config" / "procedures.yaml").write_text(yaml.safe_dump({"redraws": 2}))
+    keys, entries = ["id", "subset", "target", "y"], []
+    for repeat in repeats:
+        for part, table in (("", predictions(n=400, seed=repeat).assign(target="y_name")),
+                            ("validation", validation_rows(n=200, seed=10 + repeat).assign(target="y_name"))):  # fmt: skip
+            if part and repeat not in validated:
+                continue
+            store.write_keys(tmp_path, "cluster", "example", repeat, table[keys], {}, part=part)
+            models = list(dict.fromkeys(store.model_of_column(name) for name in table if name not in keys))
+            for model in models:
+                columns = table[[name for name in table if name not in keys and store.model_of_column(name) == model]]
+                store.write_model(tmp_path, "cluster", "example", repeat, model, columns, {}, part=part)
+            entries += [("example", repeat, store.part_name(part, model)) for model in models]
+    store.write_manifest(tmp_path, "cluster", entries)
+    configured = lambda root, datasets, repeats, scheme: [SimpleNamespace(model=model) for model in models]  # noqa: E731
+    monkeypatch.setattr(metrics, "list_jobs", configured)
+    monkeypatch.setattr(procedures, "list_jobs", configured)
+    return tmp_path
+
+
+FILES = (
+    "results/cluster/calibration_procedures_sigma.csv",
+    "results/cluster/calibration_procedures_interval.csv",
+    "data/reports/cluster/calibration_procedures_sigma_summary.csv",
+    "data/reports/cluster/calibration_procedures_interval_summary.csv",
+    "data/reports/cluster/calibration_procedures_differences.csv",
+)
+
+
+def test_the_command_writes_the_tables_the_summaries_and_the_differences(tmp_path, monkeypatch):
+    from uqbench.procedures import calibration_procedures
+
+    root = repository(tmp_path, monkeypatch)
+    assert calibration_procedures(root, ["example"], workers=1)
+    assert all((root / name).exists() for name in FILES)
+    interval = pd.read_csv(root / FILES[1])
+    assert set(interval["procedure"]) == set(PROCEDURES) and set(interval["repeat"]) == {0, 1}
+    assert sorted(interval.loc[interval.procedure == "exchangeable", "draw"].unique()) == [0, 1]
+    differences = pd.read_csv(root / FILES[4])
+    assert set(differences["reference"]) == {"exchangeable", "shift"} and (differences["n_repeats"] == 2).all()
+
+
+def test_a_repeat_without_validation_predictions_stops_the_command_before_anything_is_written(tmp_path, monkeypatch, capsys):
+    from uqbench.procedures import calibration_procedures
+
+    root = repository(tmp_path, monkeypatch, validated=(0,))
+    assert not calibration_procedures(root, ["example"], workers=1)
+    output = capsys.readouterr().out
+    assert "example repeat 1" in output and "--part validation" in output
+    assert not any((root / name).exists() for name in FILES)
+
+
+def test_a_second_run_leaves_the_files_as_they_are(tmp_path, monkeypatch):
+    from uqbench.procedures import calibration_procedures
+
+    root = repository(tmp_path, monkeypatch)
+    calibration_procedures(root, ["example"], workers=1)
+    before = {name: (root / name).read_bytes() for name in FILES}
+    calibration_procedures(root, ["example"], workers=1)
+    assert {name: (root / name).read_bytes() for name in FILES} == before
+    assert not list(root.rglob("*.part"))
+
+
+def test_the_command_line_runs_the_study_of_the_scheme(tmp_path, monkeypatch):
+    from uqbench import cli, procedures
+
+    calls = []
+    monkeypatch.setattr(procedures, "calibration_procedures", lambda root, datasets, workers, scheme: calls.append((root, datasets, workers, scheme)) or True)
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["--root", str(tmp_path), "--scheme", "cluster", "calibration-procedures", "delaney", "--workers", "3"])
+    assert stop.value.code == 0 and calls == [(tmp_path, ["delaney"], 3, "cluster")]

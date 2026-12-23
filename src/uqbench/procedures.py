@@ -15,8 +15,10 @@ numbers as the benchmark.
 
 from __future__ import annotations
 
+import io
 import math
 from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -31,9 +33,16 @@ from .metrics import (
     mean_and_variance,
     normal_quantile,
     quantile_bounds,
+    load_analysis,
     quantile_levels,
+    repeat_predictions,
+    results_dir,
     summarize,
 )
+from .reports import write_if_changed
+from .split import DEFAULT_SCHEME, scheme_reports_dir
+from .store import HOW_TO_GET, KEYS, PredictionError, listed, load_predictions, manifest_folds, part_name
+from .train import list_jobs
 
 PROCEDURES = ("exchangeable", "shift", "validation")
 PROCEDURES_CONFIG = Path("config/procedures.yaml")
@@ -194,3 +203,73 @@ def paired_differences(sigma: pd.DataFrame, interval: pd.DataFrame) -> pd.DataFr
                     rows.append(label | {"measure": measure, "reference": reference, "difference_mean": float(group.mean()),
                                          "difference_half_width": float(half), "n_repeats": n})  # fmt: skip
     return pd.DataFrame(rows).reindex(columns=["dataset", "target", "method", "calibration", "alpha", "measure", "reference", "difference_mean", "difference_half_width", "n_repeats"])
+
+
+VALIDATION = "validation"
+OUTPUTS = ("sigma", "interval")
+
+
+def missing_validation(root: Path, scheme: str, folds: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """Return the (dataset, repeat) that lack the predictions of the validation molecules of some model."""
+    present = listed(root, scheme)
+    missing = []
+    for dataset, repeat in folds:
+        models = [job.model for job in list_jobs(root, [dataset], [repeat], scheme)]
+        if any((dataset, repeat, part_name(VALIDATION, name)) not in present for name in [KEYS, *models]):
+            missing.append((dataset, repeat))
+    return missing
+
+
+def repeat_job(root: Path, scheme: str, dataset: str, repeat: int, analysis: dict, redraws: int):
+    """Evaluate one repeat from the predictions of its held-back and validation molecules."""
+    predictions = repeat_predictions(root, scheme, dataset, repeat)
+    validation = load_predictions(root, scheme, dataset, repeat, part=VALIDATION)
+    return evaluate_repeat(predictions, validation, dataset, repeat, analysis, redraws)
+
+
+def calibration_procedures(root: Path, datasets: list[str] | None = None, workers: int = 8, scheme: str = DEFAULT_SCHEME) -> bool:
+    """Compare the calibration procedures on every repeat of the datasets and write the tables, summaries and differences.
+
+    The datasets are those of the benchmark forest plots by default. Nothing is written, and False is returned, if the
+    predictions of the validation molecules of some repeat are missing or differ from the manifest.
+    """
+    if not datasets:
+        from .figures import forest_panels
+
+        datasets = [dataset for _, dataset, _ in forest_panels()]
+    folds = manifest_folds(root, scheme, datasets)
+    if not folds:
+        print(f"  {scheme}: no predictions in the manifest. {HOW_TO_GET}")
+        return False
+    absent = missing_validation(root, scheme, folds)
+    for dataset, repeat in absent:
+        print(
+            f"  {scheme} {dataset} repeat {repeat}: no predictions of the validation molecules. "
+            f"Run `uqbench --scheme {scheme} predict {dataset} --part validation`."
+        )
+    if absent:
+        return False
+    analysis, redraws = load_analysis(root), load_procedures(root)["redraws"]
+    try:
+        if workers <= 1:
+            done = [repeat_job(root, scheme, dataset, repeat, analysis, redraws) for dataset, repeat in folds]
+        else:
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                jobs = [pool.submit(repeat_job, root, scheme, dataset, repeat, analysis, redraws) for dataset, repeat in folds]
+                done = [job.result() for job in jobs]
+    except PredictionError as error:
+        print(f"  {error}")
+        return False
+    tables = [pd.concat([result[index] for result in done], ignore_index=True) for index in range(2)]
+    texts = [table.to_csv(index=False, lineterminator="\n", float_format="%.8g") for table in tables]
+    for name, text in zip(OUTPUTS, texts):
+        write_if_changed(root / results_dir(scheme) / f"calibration_procedures_{name}.csv", text.encode())
+    stored = [pd.read_csv(io.StringIO(text)) for text in texts]  # as stored, so that the summaries can be made from the files
+    summaries = summarize_procedures(*stored)
+    reports = root / scheme_reports_dir(scheme)
+    for name, summary in zip(OUTPUTS, summaries):
+        write_if_changed(reports / f"calibration_procedures_{name}_summary.csv", summary.to_csv(index=False, lineterminator="\n", float_format="%.6g").encode())
+    differences = paired_differences(*stored).to_csv(index=False, lineterminator="\n", float_format="%.6g")
+    write_if_changed(reports / "calibration_procedures_differences.csv", differences.encode())
+    print(f"{len(folds)} repeats of {len({dataset for dataset, _ in folds})} datasets: {len(stored[1])} interval rows in {results_dir(scheme)}")
+    return True

@@ -98,6 +98,12 @@ def main(argv: list[str] | None = None) -> None:
     screening = commands.add_parser("screening-figures", help="draw the antibiotic screening figure (Figure 9), calibrated on the held-out set or the validation set")
     screening.add_argument("names", nargs="*", help="figure names: stokes, stokes-validation, stokes-unrelated (default: all)")
     commands.add_parser("scenario-metrics", help="measures of the controlled experiments by group of molecules (scheme `controlled`)")
+    procedures = commands.add_parser(
+        "calibration-procedures",
+        help="compare calibrating on held-back molecules (exchangeable, shift) and on the validation molecules",
+    )
+    procedures.add_argument("datasets", nargs="*", help="dataset names (default: the 15 datasets of the benchmark)")
+    procedures.add_argument("--workers", type=int, default=8, help="processes to use (default: 8)")
 
     figures = commands.add_parser("figures", help="draw the figures of the manuscript from the prediction files")
     figures.add_argument("names", nargs="*", help="figure names (default: all)")
@@ -206,6 +212,10 @@ def main(argv: list[str] | None = None) -> None:
         from .scenario_metrics import scenario_metrics
 
         sys.exit(0 if scenario_metrics(args.root) else 1)
+    elif args.command == "calibration-procedures":
+        from .procedures import calibration_procedures
+
+        sys.exit(0 if calibration_procedures(args.root, args.datasets, args.workers, args.scheme) else 1)
     elif args.command == "metrics-tables":
         from .metrics import write_tables
 
