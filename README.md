@@ -86,6 +86,7 @@ machine: the same files give the same bundles. `results pull <location>` takes a
 that holds these bundles; without a location it uses the one named as
 `location` in `config/results.yaml`. A file is installed only if it is the one
 the manifest lists, and a file that is already here is never replaced.
+The bundles are named after the split scheme: `cluster` holds the main benchmark, `random` the random-split results and the antibiotic screening (`stokes`), and `controlled` the noise and domain-shift experiments.
 
 ## Stage 1: data retrieval and cleanup
 
