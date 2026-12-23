@@ -7,7 +7,7 @@ import scipy.stats
 from test_metrics import predictions
 
 from uqbench.metrics import conformalize, draws, quantile_bounds
-from uqbench.procedures import PROCEDURES, conformal_shifts, evaluate_repeat, paired_differences, procedure_draws, summarize_procedures
+from uqbench.procedures import PROCEDURES, conformal_shifts, evaluate_repeat, paired_differences, procedure_draws, procedure_values, summarize_procedures
 
 ANALYSIS = {"sigma_alpha": 0.3173, "ence_bins": 50}
 
@@ -205,3 +205,56 @@ def test_the_command_line_runs_the_study_of_the_scheme(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as stop:
         cli.main(["--root", str(tmp_path), "--scheme", "cluster", "calibration-procedures", "delaney", "--workers", "3"])
     assert stop.value.code == 0 and calls == [(tmp_path, ["delaney"], 3, "cluster")]
+
+
+def figure_table():
+    """The interval rows of the two calibrated methods at the level of one standard deviation, for two datasets."""
+    rows = []
+    for dataset, shift in (("a", 0.0), ("b", 0.1)):
+        for method in ("quantile", "mve"):
+            for procedure in PROCEDURES:
+                for repeat in range(5):
+                    coverage = 0.6827 - (0.02 * repeat if procedure == "validation" and dataset == "a" and method == "quantile" else 0.0) - shift
+                    delta = math.inf if (procedure == "validation" and dataset == "b" and repeat == 0) else 1.0 + repeat
+                    rows.append({"dataset": dataset, "target": "t", "repeat": repeat, "procedure": procedure, "draw": 0, "method": method,
+                                 "calibration": "conformal", "alpha": 0.3173, "n_calibration": 5, "n_test": 9, "coverage": coverage,
+                                 "mean_width": 1.0, "median_width": 1.0, "interval_score": 1.0, "delta": delta, "relative_delta": delta})  # fmt: skip
+    rows += [{**rows[0], "calibration": "raw", "coverage": 0.1}, {**rows[0], "alpha": 0.1, "coverage": 0.2}]  # not the ones of the figure
+    return pd.DataFrame(rows)
+
+
+def test_the_numbers_of_the_figure_are_the_means_and_t_intervals_over_the_repeats():
+    values = procedure_values(figure_table(), 0.3173)
+    row = values[(values.dataset == "a") & (values.method == "CQR") & (values.procedure == "validation") & (values.measure == "coverage_error")].iloc[0]
+    errors = np.array([-0.02 * repeat for repeat in range(5)])
+    assert row["mean"] == pytest.approx(errors.mean())
+    assert row["half_width"] == pytest.approx(scipy.stats.t.ppf(0.975, 4) * errors.std(ddof=1) / np.sqrt(5))
+    assert set(values["method"]) == {"CQR", "CMVE"} and set(values["dataset"]) == {"a", "b", "Mean"}
+
+
+def test_the_mean_row_averages_the_datasets_in_each_repeat_and_leaves_out_infinite_shifts():
+    values = procedure_values(figure_table(), 0.3173)
+    mean = values[(values.dataset == "Mean") & (values.method == "CMVE") & (values.procedure == "exchangeable") & (values.measure == "coverage_error")].iloc[0]
+    assert mean["mean"] == pytest.approx(-0.05)  # (0 + 0.1) / 2 below the nominal level in every repeat
+    assert mean["half_width"] == pytest.approx(0.0, abs=1e-12)
+    delta = values[(values.dataset == "b") & (values.method == "CQR") & (values.procedure == "validation") & (values.measure == "relative_delta")].iloc[0]
+    assert delta["mean"] == pytest.approx(np.mean([2, 3, 4, 5]))  # the infinite shift of repeat 0 is left out
+    assert delta["n_repeats"] == 4
+
+
+def test_the_figure_is_drawn_from_the_files_of_the_command(tmp_path, monkeypatch):
+    from uqbench.procedures import calibration_procedures, procedures_figure
+
+    root = repository(tmp_path, monkeypatch)
+    assert calibration_procedures(root, ["example"], workers=1)
+    files = procedures_figure(root, "cluster")
+    assert [file.suffix for file in files] == [".pdf", ".png", ".svg", ".csv"] and all(file.exists() for file in files)
+    assert set(pd.read_csv(files[3])["dataset"]) == {"example", "Mean"}
+
+
+def test_the_command_line_draws_the_figure(tmp_path, monkeypatch, capsys):
+    from uqbench import cli, procedures
+
+    monkeypatch.setattr(procedures, "procedures_figure", lambda root, scheme: [tmp_path / f"{scheme}.pdf"])
+    cli.main(["--root", str(tmp_path), "--scheme", "cluster", "calibration-procedures-figure"])
+    assert str(tmp_path / "cluster.pdf") in capsys.readouterr().out

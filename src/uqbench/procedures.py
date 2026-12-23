@@ -273,3 +273,90 @@ def calibration_procedures(root: Path, datasets: list[str] | None = None, worker
     write_if_changed(reports / "calibration_procedures_differences.csv", differences.encode())
     print(f"{len(folds)} repeats of {len({dataset for dataset, _ in folds})} datasets: {len(stored[1])} interval rows in {results_dir(scheme)}")
     return True
+
+
+METHOD_LABELS = {"quantile": "CQR", "mve": "CMVE"}  # the methods that the calibration procedures change, in the figure
+FIGURE_MEASURES = ("coverage_error", "relative_delta")
+FIGURE_NAME = "calibration_procedures"
+
+
+def procedure_values(interval: pd.DataFrame, sigma_alpha: float) -> pd.DataFrame:
+    """Return the numbers of the figure: for CQR and CMVE at the level of one standard deviation, per dataset and procedure,
+    the mean over the repeats and the half-width of its 95% interval (Student's t, n - 1).
+
+    ``coverage_error`` is the coverage minus its nominal level ``1 - sigma_alpha``; ``relative_delta`` is the conformal
+    shift over the median raw width (the infinite shifts are left out, ``n_repeats`` counts the repeats that remain). The
+    targets and draws of a repeat are averaged first. The row ``Mean`` averages the datasets in each repeat.
+    """
+    from scipy.stats import t
+
+    chosen = interval[(interval["calibration"] == "conformal") & interval["method"].isin(METHOD_LABELS) & np.isclose(interval["alpha"], sigma_alpha)].copy()
+    chosen["method"] = chosen["method"].map(METHOD_LABELS)
+    chosen["coverage_error"] = chosen["coverage"] - (1 - sigma_alpha)
+    chosen["relative_delta"] = chosen["relative_delta"].replace([np.inf, -np.inf], np.nan)
+    per_repeat = chosen.groupby(["dataset", "method", "procedure", "repeat"], sort=False)[list(FIGURE_MEASURES)].mean().reset_index()
+    average = per_repeat.groupby(["method", "procedure", "repeat"], sort=False)[list(FIGURE_MEASURES)].mean().reset_index().assign(dataset="Mean")
+    rows = []
+    for measure in FIGURE_MEASURES:
+        for (dataset, method, procedure), group in pd.concat([per_repeat, average], ignore_index=True).groupby(["dataset", "method", "procedure"], sort=False):
+            values = group[measure].dropna()
+            n = len(values)
+            half = t.ppf((1 + CONFIDENCE) / 2, n - 1) * values.std(ddof=1) / math.sqrt(n) if n > 1 else math.nan
+            rows.append({"measure": measure, "dataset": dataset, "method": method, "procedure": procedure,
+                         "mean": float(values.mean()) if n else math.nan, "half_width": float(half), "n_repeats": n})  # fmt: skip
+    return pd.DataFrame(rows)
+
+
+def procedures_figure(root: Path, scheme: str = DEFAULT_SCHEME) -> list[Path]:
+    """Draw the figure of the comparison from the files of ``calibration_procedures``. Return the files (PDF, PNG, SVG, CSV)."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from .figures import FOREST_COLORS, FOREST_STYLE, forest_panels, save
+
+    sigma_alpha = load_analysis(root)["sigma_alpha"]
+    numbers = procedure_values(pd.read_csv(root / results_dir(scheme) / "calibration_procedures_interval.csv"), sigma_alpha)
+    titles = {dataset: title for title, dataset, _ in forest_panels()}
+    order = [dataset for _, dataset, _ in forest_panels() if dataset in set(numbers["dataset"])]
+    order += sorted(set(numbers["dataset"]) - set(order) - {"Mean"})
+    names = [titles.get(dataset, dataset) for dataset in order]
+    summary = len(order) + 0.7
+    heights = np.append(np.arange(len(order), dtype=float), summary)
+    series = [(method, procedure) for method in METHOD_LABELS.values() for procedure in PROCEDURES]
+    offsets = dict(zip(series, np.linspace(-0.34, 0.34, len(series))))
+    markers = {"exchangeable": "o", "shift": "s", "validation": "^"}
+    colors = {"CQR": FOREST_COLORS["QR"], "CMVE": FOREST_COLORS["MVE"]}
+    headings = {"coverage_error": "Coverage minus nominal", "relative_delta": "Conformal shift over raw width"}
+    left, top = 0.03, 1.006
+    with plt.rc_context():  # the style ends with the figure
+        matplotlib.rcdefaults()
+        plt.rcParams.update(FOREST_STYLE)
+        fig = plt.figure(figsize=(7.0, 0.32 * (len(order) + 1) + 1.0))
+        grid = fig.add_gridspec(1, 3, width_ratios=(0.85, 2, 2))
+        text = fig.add_subplot(grid[0])
+        axes = [fig.add_subplot(grid[1 + position], sharey=text) for position in range(2)]
+        text.set_axis_off()
+        text.set_xlim(0, 1)
+        for position, title in enumerate(names):
+            text.text(left, position, title, va="center", ha="left")
+        text.text(left, top, "Dataset", transform=text.transAxes, va="bottom", ha="left", fontweight="bold")
+        text.text(left, summary, "Mean", va="center", ha="left", fontstyle="italic")
+        for letter, ax, measure in zip("ab", axes, FIGURE_MEASURES):
+            ax.axvline(0.0, color="0.45", linewidth=0.8, zorder=1)
+            for method, procedure in series:
+                part = numbers[(numbers["measure"] == measure) & (numbers["method"] == method) & (numbers["procedure"] == procedure)].set_index("dataset")
+                part = part.reindex([*order, "Mean"])
+                ax.errorbar(part["mean"], heights + offsets[(method, procedure)], xerr=part["half_width"].fillna(0), fmt=markers[procedure],
+                            color=colors[method], capsize=0, markersize=3, linewidth=1.0, label=f"{method}, {procedure}", zorder=3)  # fmt: skip
+            ax.text(0.0, top, f"({letter}) {headings[measure]}", transform=ax.transAxes, va="bottom", ha="left", fontweight="bold")
+            ax.tick_params(axis="y", left=False, labelleft=False)
+            ax.spines["left"].set_visible(False)
+        for ax in (text, *axes):
+            for position in heights[:-1:2]:
+                ax.axhspan(position - 0.5, position + 0.5, color="0.95", linewidth=0, zorder=0)
+            ax.axhline(len(order) - 0.4, color="0.45", linewidth=0.8)
+        text.set_ylim(summary + 0.6, -0.6)
+        fig.legend(*axes[0].get_legend_handles_labels(), loc="outside upper center", ncols=3, columnspacing=1.0, handletextpad=0.3)
+        return save(fig, root, FIGURE_NAME, numbers, scheme)

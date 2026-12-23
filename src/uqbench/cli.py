@@ -104,6 +104,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     procedures.add_argument("datasets", nargs="*", help="dataset names (default: the 15 datasets of the benchmark)")
     procedures.add_argument("--workers", type=int, default=8, help="processes to use (default: 8)")
+    commands.add_parser("calibration-procedures-figure", help="draw the figure of the comparison from the files that calibration-procedures wrote")
 
     figures = commands.add_parser("figures", help="draw the figures of the manuscript from the prediction files")
     figures.add_argument("names", nargs="*", help="figure names (default: all)")
@@ -212,6 +213,11 @@ def main(argv: list[str] | None = None) -> None:
         from .scenario_metrics import scenario_metrics
 
         sys.exit(0 if scenario_metrics(args.root) else 1)
+    elif args.command == "calibration-procedures-figure":
+        from .procedures import procedures_figure
+
+        for path in procedures_figure(args.root, args.scheme):
+            print(path)
     elif args.command == "calibration-procedures":
         from .procedures import calibration_procedures
 
