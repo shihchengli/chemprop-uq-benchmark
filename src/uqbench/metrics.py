@@ -350,12 +350,12 @@ def evaluate_fold(
 
 
 def summarize(table: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
-    """Average over the draws of each repeat, then give the mean and standard deviation over repeats."""
+    """Average over the draws of each repeat, then give the mean and the sample standard deviation (n - 1) over repeats."""
     groups = [key for key in keys if key not in ("repeat", "draw")]
     values = [name for name in table if name not in keys and not name.startswith("n_")]
     per_repeat = table.groupby([*groups, "repeat"], sort=False)[values].mean()
     grouped = per_repeat.groupby(groups, sort=False)
-    summary = grouped.mean().add_suffix("_mean").join(grouped.std(ddof=0).add_suffix("_std"))
+    summary = grouped.mean().add_suffix("_mean").join(grouped.std(ddof=1).add_suffix("_std"))
     summary.insert(0, "repeats", grouped.size())
     return summary[["repeats", *(f"{name}_{part}" for name in values for part in ("mean", "std"))]].reset_index()
 

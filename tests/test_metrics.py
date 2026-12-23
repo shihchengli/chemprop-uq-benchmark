@@ -124,7 +124,7 @@ def test_summary_averages_draws_before_repeats():
     )  # fmt: skip
     keys = ["dataset", "target", "repeat", "protocol", "draw", "method", "calibration"]
     (row,) = summarize(table, keys).itertuples()
-    assert row.repeats == 2 and row.rmse_mean == 3.0 and row.rmse_std == 1.0
+    assert row.repeats == 2 and row.rmse_mean == 3.0 and row.rmse_std == pytest.approx(2**0.5)  # the sample standard deviation (n - 1) of 2.0 and 4.0
 
 
 def test_tables_are_assembled_from_the_files_of_the_repeats(tmp_path, monkeypatch):
