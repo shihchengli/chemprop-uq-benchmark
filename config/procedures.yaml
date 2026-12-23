@@ -1,0 +1,8 @@
+# The comparison of the calibration procedures (`uqbench calibration-procedures`).
+
+# Random divisions of the held-back molecules into calibration and test halves,
+# per repeat, in the exchangeable procedure of this study. The benchmark itself
+# uses one (`redraws` in config/analysis.yaml); two give the exchangeable
+# procedure as many draws as the shift procedure has (each held-back subset
+# calibrates once). Draw 0 is the draw of the benchmark.
+redraws: 2
